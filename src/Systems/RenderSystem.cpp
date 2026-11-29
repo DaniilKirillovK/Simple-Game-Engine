@@ -12,6 +12,9 @@
 #include "Components/Light.h"
 #include "Scripting/ScriptGilWindow.h"
 #include <glm/gtc/type_ptr.hpp>
+#include "Utils/EntityBounds.h"
+#include "Utils/Frustum.h"
+#include <chrono>
 
 #include "tracy/Tracy.hpp"
 
@@ -109,11 +112,14 @@ RenderSystem::RenderSystem(IRenderAdapter* renderAdapter)
 {
 }
 
-void RenderSystem::update(World& world, float deltaTime)
+void RenderSystem::update(World& world, float)
 {
     ZoneScopedN("RenderSystem::update");
 
     ScriptGilWindow gilWindow;
+
+    m_statistics = {};
+    m_visibleRenderers.clear();
 
     if (!m_isEnabled || !m_renderAdapter) return;
 
@@ -167,6 +173,37 @@ void RenderSystem::update(World& world, float deltaTime)
     auto& renderers = mrPool.components();
     auto& rendererEnts = mrPool.entities();
 
+    m_statistics.totalRenderers = renderers.size();
+    const auto visibilityStart = std::chrono::steady_clock::now();
+    {
+        ZoneScopedN("CPU frustum culling / visible set");
+        m_visibleRenderers.reserve(renderers.size());
+        const Frustum frustum(projectionMatrix * viewMatrix);
+        for (size_t i = 0; i < renderers.size(); ++i)
+        {
+            const auto& r = renderers[i];
+            if (!r.visible || !r.mesh || !r.material || !r.mesh->ready) continue;
+
+            const Transform* tr = tPool.getComponent(rendererEnts[i]);
+            if (!tr) continue;
+            ++m_statistics.candidates;
+
+            if (m_frustumCullingEnabled && !r.mesh->vertices.empty())
+            {
+                const Bounds bounds = EntityBounds::meshWorldBounds(*r.mesh, tr->worldMatrix);
+                ++m_statistics.boundsTested;
+                if (!frustum.intersects(bounds.min, bounds.max))
+                {
+                    ++m_statistics.culled;
+                    continue;
+                }
+            }
+            m_visibleRenderers.push_back(i);
+        }
+    }
+    m_statistics.visibilityCpuMs = std::chrono::duration<float, std::milli>(
+        std::chrono::steady_clock::now() - visibilityStart).count();
+
     // Submits one renderer through the classic per-object path.
     auto drawSingle = [&](MeshRenderer& r, EntityId entity)
     {
@@ -184,6 +221,7 @@ void RenderSystem::update(World& world, float deltaTime)
         m_renderAdapter->setLights(m_lights);
         m_renderAdapter->setMaterial(r.material.get());
         m_renderAdapter->drawMesh(r.mesh.get());
+        ++m_statistics.submitted;
     };
 
     // A renderer can be instanced only when it uses the instancing-aware vertex shader.
@@ -193,8 +231,10 @@ void RenderSystem::update(World& world, float deltaTime)
             && r.material->vertexShaderPath.rfind("Default.vert") != std::string::npos;
     };
 
+    const auto submissionStart = std::chrono::steady_clock::now();
     m_renderAdapter->withSceneMeshPass([&]()
     {
+        ZoneScopedN("Render submission");
         if (m_renderAdapter->isInstancingEnabled())
         {
             // Batch renderers by (mesh data, material data): identical mesh + material = one draw call.
@@ -204,11 +244,10 @@ void RenderSystem::update(World& world, float deltaTime)
             // their first occurrence in the entity iteration.
             std::map<size_t, BatchKey> batchOrder;
 
-            for (size_t i = 0; i < renderers.size(); ++i)
+            for (size_t i : m_visibleRenderers)
             {
                 auto& r = renderers[i];
-                if (!r.visible || !r.mesh || !r.material) continue;
-                if (!r.mesh->ready || r.mesh->vertices.empty()) continue;
+                if (r.mesh->vertices.empty()) continue;
 
                 if (!instancingCompatible(r))
                 {
@@ -264,20 +303,20 @@ void RenderSystem::update(World& world, float deltaTime)
                 m_renderAdapter->setLights(m_lights);
                 m_renderAdapter->setMaterial(batch.material);
                 m_renderAdapter->drawMeshInstanced(batch.mesh, batch.instances, m_renderAdapter->isIndirectDrawEnabled());
+                m_statistics.submitted += batch.instances.size();
             }
         }
         else
         {
-            for (size_t i = 0; i < renderers.size(); ++i)
+            for (size_t i : m_visibleRenderers)
             {
                 auto& r = renderers[i];
-                if (!r.visible || !r.mesh || !r.material) continue;
-                if (!r.mesh->ready) continue;
-
                 drawSingle(r, rendererEnts[i]);
             }
         }
     });
+    m_statistics.submissionCpuMs = std::chrono::duration<float, std::milli>(
+        std::chrono::steady_clock::now() - submissionStart).count();
 }
 
 void RenderSystem::setEnabled(bool isEnabled)
