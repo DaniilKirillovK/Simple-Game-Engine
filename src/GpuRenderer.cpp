@@ -524,8 +524,9 @@ bool GpuRenderer::setupCommonResources()
         .addItem(rhi::BindingLayoutItem::Texture_SRV(0))
         .addItem(rhi::BindingLayoutItem::StructuredBuffer_SRV(1))
         .addItem(rhi::BindingLayoutItem::Sampler(0)));
+    // Keep enough Vulkan buffer versions for the unbatched instancing demo across frames in flight.
     s.constants = s.device->createBuffer(rhi::BufferDesc().setByteSize(sizeof(DrawConstants))
-        .setIsConstantBuffer(true).setIsVolatile(true).setMaxVersions(4096));
+        .setIsConstantBuffer(true).setIsVolatile(true).setMaxVersions(32768));
     s.sampler = s.device->createSampler(rhi::SamplerDesc().setAllFilters(true));
     s.wrapSampler = s.device->createSampler(rhi::SamplerDesc().setAllFilters(true).setAllAddressModes(rhi::SamplerAddressMode::Repeat));
     uint32_t white = 0xffffffff;

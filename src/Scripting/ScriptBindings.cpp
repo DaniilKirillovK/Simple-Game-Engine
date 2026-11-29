@@ -793,7 +793,7 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 	m.def("load_instancing_demo", []()
 		{
 			return scriptRenderAdapter()->loadScene("assets\\scenes\\instancing_demo.json");
-		}, "Loads assets/scenes/instancing_demo.json (1000 cubes + 200 spheres)");
+		}, "Loads assets/scenes/instancing_demo.json (8000 cubes + 1600 spheres)");
 
 	m.def("set_instancing", [](bool enabled)
 		{

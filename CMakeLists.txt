@@ -64,7 +64,6 @@ if (POLICY CMP0141)
   set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<AND:$<C_COMPILER_ID:MSVC>,$<CXX_COMPILER_ID:MSVC>>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
 endif()
 
-# Refresh shader sources even when only HLSL changed.
 add_custom_target(engine_shaders
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders" "$<TARGET_FILE_DIR:GameEngine>/Shaders")
@@ -120,8 +119,6 @@ add_custom_command(TARGET GameEngine POST_BUILD
         "${dxc_SOURCE_DIR}/bin/x64/dxil.dll"
         $<TARGET_FILE_DIR:GameEngine>)
 
-# Automated offscreen render test (LR 3 addon): headless, no window, compares the
-# frame with per-API golden images; each test fails with a non-zero exit on mismatch.
 enable_testing()
 add_test(NAME render_test_d3d12 COMMAND GameEngine --render-test d3d12 --golden "${CMAKE_SOURCE_DIR}/tests/render/golden")
 add_test(NAME render_test_vulkan COMMAND GameEngine --render-test vulkan --golden "${CMAKE_SOURCE_DIR}/tests/render/golden")
