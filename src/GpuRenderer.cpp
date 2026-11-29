@@ -6,6 +6,7 @@
 #include "Resources/AssetLoader.h"
 #include <donut/app/DeviceManager.h>
 #include <donut/app/DeviceManager_VK.h>
+#include <nvrhi/utils.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -461,8 +462,11 @@ void GpuRenderer::run(const std::function<void()>& frame)
 
     s.manager->m_callbacks.beforeRender = [&](DeviceManager&, uint32_t) {
         s.commands->open();
-        s.commands->clearTextureFloat(s.color, rhi::AllSubresources, rhi::Color(0.1f, 0.1f, 0.15f, 1));
-        s.commands->clearDepthStencilTexture(s.depth, rhi::AllSubresources, true, 1.f, false, 0);
+        {
+            rhi::utils::ScopedMarker marker(s.commands, "Scene Clear");
+            s.commands->clearTextureFloat(s.color, rhi::AllSubresources, rhi::Color(0.1f, 0.1f, 0.15f, 1));
+            s.commands->clearDepthStencilTexture(s.depth, rhi::AllSubresources, true, 1.f, false, 0);
+        }
 
         auto rendered = s.color;
         frame();
@@ -564,6 +568,12 @@ void GpuRenderer::releaseMesh(const Mesh* mesh)
     state->meshes.erase(mesh); 
 }
 
+void GpuRenderer::withSceneMeshPass(const std::function<void()>& draw)
+{
+    rhi::utils::ScopedMarker marker(state->commands, "Scene / Meshes");
+    draw();
+}
+
 void GpuRenderer::drawMesh(const Mesh& mesh, const ShaderProgram& program, const Material& material,
     const std::vector<Light*>& lights, const glm::mat4& model, const glm::mat4& view,
     const glm::mat4& projection, const glm::mat4& normal)
@@ -647,6 +657,7 @@ void GpuRenderer::drawLines(const std::vector<DebugVertex>& lines, const glm::ma
         vertices.push_back({ line.position, line.color, {} });
     }
 
+    rhi::utils::ScopedMarker marker(s.commands, "Debug Lines");
     s.stream(s.lineVertices, vertices.data(), vertices.size()*sizeof(OverlayInput), false);
     auto matrix = clipTransform() * projection * view;
     s.commands->writeBuffer(s.constants, &matrix, sizeof(matrix));
@@ -703,6 +714,7 @@ void GpuRenderer::initGui()
 void GpuRenderer::drawGui(const ImDrawData& data)
 {
     auto& s = *state;
+    rhi::utils::ScopedMarker marker(s.commands, "ImGui");
     auto* target = s.guiTarget ? s.guiTarget : s.manager->GetCurrentFramebuffer(false);
     s.commands->clearTextureFloat(target->getDesc().colorAttachments[0].texture, rhi::AllSubresources, rhi::Color(0.05f));
     if (data.DisplaySize.x <= 0 || data.DisplaySize.y <= 0)

@@ -33,6 +33,7 @@ public:
     void drawGui(const ImDrawData& data);
 
     void drawLines(const std::vector<DebugVertex>& vertices, const glm::mat4& view, const glm::mat4& projection);
+    void withSceneMeshPass(const std::function<void()>& draw);
     void drawMesh(const Mesh& mesh, const ShaderProgram& program, const Material& material,
         const std::vector<Light*>& lights, const glm::mat4& model, const glm::mat4& view,
         const glm::mat4& projection, const glm::mat4& normal);

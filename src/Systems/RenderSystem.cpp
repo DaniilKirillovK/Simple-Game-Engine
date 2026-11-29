@@ -70,30 +70,33 @@ void RenderSystem::update(World& world, float deltaTime)
     auto& renderers = mrPool.components();
     auto& rendererEnts = mrPool.entities();
 
-    for (size_t i = 0; i < renderers.size(); ++i)
+    m_renderAdapter->withSceneMeshPass([&]()
     {
-        auto& r = renderers[i];
-        if (!r.visible || !r.mesh || !r.material) continue;
+        for (size_t i = 0; i < renderers.size(); ++i)
+        {
+            auto& r = renderers[i];
+            if (!r.visible || !r.mesh || !r.material) continue;
 
-        if (!r.mesh->ready) continue;
+            if (!r.mesh->ready) continue;
 
-        Transform* tr = tPool.getComponent(rendererEnts[i]);
-        if (!tr) continue;
+            Transform* tr = tPool.getComponent(rendererEnts[i]);
+            if (!tr) continue;
 
-        const glm::mat4& modelMatrix = tr->worldMatrix;
-        const glm::mat4 normalMatrix = glm::transpose(glm::inverse(modelMatrix));
+            const glm::mat4& modelMatrix = tr->worldMatrix;
+            const glm::mat4 normalMatrix = glm::transpose(glm::inverse(modelMatrix));
 
-        m_renderAdapter->setShaderProgram(&r.material->shaderProgram);
+            m_renderAdapter->setShaderProgram(&r.material->shaderProgram);
 
-        m_renderAdapter->setModelMatrix(glm::value_ptr(modelMatrix));
-        m_renderAdapter->setViewMatrix(viewPtr);
-        m_renderAdapter->setProjectionMatrix(projPtr);
-        m_renderAdapter->setNormalMatrix(glm::value_ptr(normalMatrix));
+            m_renderAdapter->setModelMatrix(glm::value_ptr(modelMatrix));
+            m_renderAdapter->setViewMatrix(viewPtr);
+            m_renderAdapter->setProjectionMatrix(projPtr);
+            m_renderAdapter->setNormalMatrix(glm::value_ptr(normalMatrix));
 
-        m_renderAdapter->setLights(m_lights);
-        m_renderAdapter->setMaterial(r.material.get());
-        m_renderAdapter->drawMesh(r.mesh.get());
-    }
+            m_renderAdapter->setLights(m_lights);
+            m_renderAdapter->setMaterial(r.material.get());
+            m_renderAdapter->drawMesh(r.mesh.get());
+        }
+    });
 }
 
 void RenderSystem::setEnabled(bool isEnabled)
