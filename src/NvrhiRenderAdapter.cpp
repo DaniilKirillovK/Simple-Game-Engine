@@ -539,6 +539,11 @@ void NvrhiRenderAdapter::drawDebugSphere(const glm::vec3& center, float radius, 
     drawCircle(glm::vec3(0, 1, 0), glm::vec3(0, 0, 1));
 }
 
+void NvrhiRenderAdapter::withSceneMeshPass(const std::function<void()>& draw)
+{
+    gpu->withSceneMeshPass(draw);
+}
+
 void NvrhiRenderAdapter::drawMesh(const Mesh *mesh)
 {
     if (!mesh || !mesh->ready)

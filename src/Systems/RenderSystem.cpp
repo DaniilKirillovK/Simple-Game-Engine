@@ -193,88 +193,91 @@ void RenderSystem::update(World& world, float deltaTime)
             && r.material->vertexShaderPath.rfind("Default.vert") != std::string::npos;
     };
 
-    if (m_renderAdapter->isInstancingEnabled())
+    m_renderAdapter->withSceneMeshPass([&]()
     {
-        // Batch renderers by (mesh data, material data): identical mesh + material = one draw call.
-        std::map<BatchKey, Batch> batches;
-        // Draw order must match the per-object path exactly (depth ties at coplanar
-        // surfaces break by draw order), so batches are flushed in the order of
-        // their first occurrence in the entity iteration.
-        std::map<size_t, BatchKey> batchOrder;
-
-        for (size_t i = 0; i < renderers.size(); ++i)
+        if (m_renderAdapter->isInstancingEnabled())
         {
-            auto& r = renderers[i];
-            if (!r.visible || !r.mesh || !r.material) continue;
-            if (!r.mesh->ready || r.mesh->vertices.empty()) continue;
+            // Batch renderers by (mesh data, material data): identical mesh + material = one draw call.
+            std::map<BatchKey, Batch> batches;
+            // Draw order must match the per-object path exactly (depth ties at coplanar
+            // surfaces break by draw order), so batches are flushed in the order of
+            // their first occurrence in the entity iteration.
+            std::map<size_t, BatchKey> batchOrder;
 
-            if (!instancingCompatible(r))
+            for (size_t i = 0; i < renderers.size(); ++i)
             {
+                auto& r = renderers[i];
+                if (!r.visible || !r.mesh || !r.material) continue;
+                if (!r.mesh->ready || r.mesh->vertices.empty()) continue;
+
+                if (!instancingCompatible(r))
+                {
+                    drawSingle(r, rendererEnts[i]);
+                    continue;
+                }
+
+                Transform* tr = tPool.getComponent(rendererEnts[i]);
+                if (!tr) continue;
+
+                BatchKey key;
+                key.mesh.type = r.mesh->type;
+                key.mesh.path = r.mesh->path;
+                key.mesh.vertexCount = r.mesh->vertices.size();
+                key.mesh.indexCount = r.mesh->indices.size();
+                const glm::vec3& first = r.mesh->vertices.front();
+                const glm::vec3& last = r.mesh->vertices.back();
+                key.mesh.first.v[0] = first.x; key.mesh.first.v[1] = first.y; key.mesh.first.v[2] = first.z;
+                key.mesh.last.v[0] = last.x; key.mesh.last.v[1] = last.y; key.mesh.last.v[2] = last.z;
+
+                key.material.vertexShader = r.material->shaderProgram.vertex;
+                key.material.pixelShader = r.material->shaderProgram.pixel;
+                key.material.vsPath = r.material->vertexShaderPath;
+                key.material.fsPath = r.material->fragmentShaderPath;
+                key.material.hasTexture = r.material->hasTexture;
+                key.material.texture = r.material->diffuseTexture ? r.material->diffuseTexture->m_handle : 0;
+                const glm::vec4& diffuse = r.material->diffuseColor;
+                key.material.diffuse.v[0] = diffuse.r; key.material.diffuse.v[1] = diffuse.g;
+                key.material.diffuse.v[2] = diffuse.b; key.material.diffuse.v[3] = diffuse.a;
+                const glm::vec4& specular = r.material->specularColor;
+                key.material.specular.v[0] = specular.r; key.material.specular.v[1] = specular.g;
+                key.material.specular.v[2] = specular.b; key.material.specular.v[3] = specular.a;
+                key.material.shininess = r.material->shininess;
+
+                Batch& batch = batches[key];
+                if (!batch.mesh)
+                {
+                    batch.mesh = r.mesh.get();
+                    batch.material = r.material.get();
+                    batchOrder[i] = key;
+                }
+
+                InstanceData instance;
+                instance.model = tr->worldMatrix;
+                instance.normal = glm::transpose(glm::inverse(tr->worldMatrix));
+                batch.instances.push_back(instance);
+            }
+
+            for (auto& [index, key] : batchOrder)
+            {
+                Batch& batch = batches[key];
+                m_renderAdapter->setShaderProgram(&batch.material->shaderProgram);
+                m_renderAdapter->setLights(m_lights);
+                m_renderAdapter->setMaterial(batch.material);
+                m_renderAdapter->drawMeshInstanced(batch.mesh, batch.instances, m_renderAdapter->isIndirectDrawEnabled());
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < renderers.size(); ++i)
+            {
+                auto& r = renderers[i];
+                if (!r.visible || !r.mesh || !r.material) continue;
+                if (!r.mesh->ready) continue;
+
                 drawSingle(r, rendererEnts[i]);
-                continue;
             }
-
-            Transform* tr = tPool.getComponent(rendererEnts[i]);
-            if (!tr) continue;
-
-            BatchKey key;
-            key.mesh.type = r.mesh->type;
-            key.mesh.path = r.mesh->path;
-            key.mesh.vertexCount = r.mesh->vertices.size();
-            key.mesh.indexCount = r.mesh->indices.size();
-            const glm::vec3& first = r.mesh->vertices.front();
-            const glm::vec3& last = r.mesh->vertices.back();
-            key.mesh.first.v[0] = first.x; key.mesh.first.v[1] = first.y; key.mesh.first.v[2] = first.z;
-            key.mesh.last.v[0] = last.x; key.mesh.last.v[1] = last.y; key.mesh.last.v[2] = last.z;
-
-            key.material.vertexShader = r.material->shaderProgram.vertex;
-            key.material.pixelShader = r.material->shaderProgram.pixel;
-            key.material.vsPath = r.material->vertexShaderPath;
-            key.material.fsPath = r.material->fragmentShaderPath;
-            key.material.hasTexture = r.material->hasTexture;
-            key.material.texture = r.material->diffuseTexture ? r.material->diffuseTexture->m_handle : 0;
-            const glm::vec4& diffuse = r.material->diffuseColor;
-            key.material.diffuse.v[0] = diffuse.r; key.material.diffuse.v[1] = diffuse.g;
-            key.material.diffuse.v[2] = diffuse.b; key.material.diffuse.v[3] = diffuse.a;
-            const glm::vec4& specular = r.material->specularColor;
-            key.material.specular.v[0] = specular.r; key.material.specular.v[1] = specular.g;
-            key.material.specular.v[2] = specular.b; key.material.specular.v[3] = specular.a;
-            key.material.shininess = r.material->shininess;
-
-            Batch& batch = batches[key];
-            if (!batch.mesh)
-            {
-                batch.mesh = r.mesh.get();
-                batch.material = r.material.get();
-                batchOrder[i] = key;
-            }
-
-            InstanceData instance;
-            instance.model = tr->worldMatrix;
-            instance.normal = glm::transpose(glm::inverse(tr->worldMatrix));
-            batch.instances.push_back(instance);
         }
-
-        for (auto& [index, key] : batchOrder)
-        {
-            Batch& batch = batches[key];
-            m_renderAdapter->setShaderProgram(&batch.material->shaderProgram);
-            m_renderAdapter->setLights(m_lights);
-            m_renderAdapter->setMaterial(batch.material);
-            m_renderAdapter->drawMeshInstanced(batch.mesh, batch.instances, m_renderAdapter->isIndirectDrawEnabled());
-        }
-    }
-    else
-    {
-        for (size_t i = 0; i < renderers.size(); ++i)
-        {
-            auto& r = renderers[i];
-            if (!r.visible || !r.mesh || !r.material) continue;
-            if (!r.mesh->ready) continue;
-
-            drawSingle(r, rendererEnts[i]);
-        }
-    }
+    });
 }
 
 void RenderSystem::setEnabled(bool isEnabled)

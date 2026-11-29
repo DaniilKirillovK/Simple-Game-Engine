@@ -104,6 +104,7 @@ private:
     virtual void drawDebugAABB(const glm::vec3& min, const glm::vec3& max, const glm::vec4& color) override;
     virtual void drawDebugSphere(const glm::vec3& center, float radius, const glm::vec4& color, int segments = 16) override;
 
+    void withSceneMeshPass(const std::function<void()>& draw) override;
     virtual void drawMesh(const Mesh* mesh) override;
 
     virtual void drawMeshInstanced(const Mesh* mesh, const std::vector<InstanceData>& instances, bool indirect) override;

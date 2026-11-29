@@ -2,25 +2,25 @@
     "entities": [
         {
             "camera": {
-                "aspect_ratio": 1.7777777910232544,
+                "aspect_ratio": 2.867924451828003,
                 "far_plane": 200.0,
                 "forward": [
-                    0.0,
-                    -0.707099974155426,
-                    -0.707099974155426
+                    0.4315015971660614,
+                    -0.7743964195251465,
+                    -0.46272730827331543
                 ],
                 "fov": 70.0,
                 "is_active": true,
                 "near_plane": 0.05000000074505806,
                 "right": [
-                    1.0,
-                    0.0,
-                    0.0
+                    0.7313526272773743,
+                    -0.0,
+                    0.6819995641708374
                 ],
                 "up": [
-                    0.0,
-                    0.707099974155426,
-                    -0.707099974155426
+                    0.5281380414962769,
+                    0.6327007412910461,
+                    -0.5663568377494812
                 ]
             },
             "id": 1,
@@ -29,9 +29,9 @@
             },
             "transform": {
                 "position": [
-                    0.0,
-                    19.0,
-                    9.5
+                    -1.885170578956604,
+                    6.358297348022461,
+                    2.382208824157715
                 ],
                 "rotation": [
                     0.0,
@@ -1574,8 +1574,8 @@
             "transform": {
                 "position": [
                     -1.5,
-                    12.300000190734863,
-                    3.5
+                    12.863118171691895,
+                    3.4645001888275146
                 ],
                 "rotation": [
                     0.0,
@@ -3669,6 +3669,87 @@
                 "position": [
                     0.0,
                     0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    -0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "collider": {
+                "bounciness": 0.5,
+                "friction": 0.5,
+                "half_size": [
+                    5.0,
+                    5.0,
+                    5.0
+                ],
+                "is_trigger": false,
+                "offset": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "type": "box"
+            },
+            "id": 56,
+            "mesh_renderer": {
+                "material": {
+                    "ambient_color": [
+                        0.20000000298023224,
+                        0.20000000298023224,
+                        0.20000000298023224,
+                        0.20000000298023224
+                    ],
+                    "diffuse_color": [
+                        0.800000011920929,
+                        0.800000011920929,
+                        0.800000011920929,
+                        1.0
+                    ],
+                    "fragment_shader_path": "Shaders/Default.frag",
+                    "has_texture": false,
+                    "shininess": 32.0,
+                    "specular_color": [
+                        0.5,
+                        0.5,
+                        0.5,
+                        0.5
+                    ],
+                    "vertex_shader_path": "Shaders/Default.vert"
+                },
+                "mesh": {
+                    "path": "assets\\models\\donut.obj",
+                    "type": "model"
+                },
+                "render_layer": 0,
+                "visible": true
+            },
+            "rigidbody": {
+                "is_kinematic": false,
+                "mass": 10.0,
+                "use_gravity": true,
+                "velocity": [
+                    0.0,
+                    0.0,
+                    0.0
+                ]
+            },
+            "tag": {
+                "name": "donut"
+            },
+            "transform": {
+                "position": [
+                    0.0,
+                    2.551750421524048,
                     0.0
                 ],
                 "rotation": [

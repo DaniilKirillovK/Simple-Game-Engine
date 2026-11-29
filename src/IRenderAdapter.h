@@ -93,6 +93,7 @@ public:
     virtual void drawDebugAABB(const glm::vec3& min, const glm::vec3& max, const glm::vec4& color) = 0;
     virtual void drawDebugSphere(const glm::vec3& center, float radius, const glm::vec4& color, int segments = 16) = 0;
 
+    virtual void withSceneMeshPass(const std::function<void()>& draw) = 0;
     virtual void drawMesh(const Mesh* mesh) = 0;
 
     // Draws one mesh with many transforms in a single draw call.
