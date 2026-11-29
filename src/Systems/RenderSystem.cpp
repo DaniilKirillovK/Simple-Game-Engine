@@ -232,6 +232,7 @@ void RenderSystem::update(World& world, float)
     };
 
     const auto submissionStart = std::chrono::steady_clock::now();
+    m_renderAdapter->withSceneMeshPass([&]()
     {
         ZoneScopedN("Render submission");
         if (m_renderAdapter->isInstancingEnabled())
@@ -313,7 +314,7 @@ void RenderSystem::update(World& world, float)
                 drawSingle(r, rendererEnts[i]);
             }
         }
-    }
+    });
     m_statistics.submissionCpuMs = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - submissionStart).count();
 }
