@@ -3,6 +3,7 @@
 #include "Components/AIAgent.h"
 #include "Components/Hierarchy.h"
 #include "Components/Transform.h"
+#include "IRenderAdapter.h"
 #include "Logger.h"
 #include "World.h"
 #include "tracy/Tracy.hpp"
@@ -37,6 +38,25 @@ bool finite(glm::vec3 value)
 {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
+
+glm::vec4 stateColor(AIAgent::State state)
+{
+    using State = AIAgent::State;
+    switch (state)
+    {
+    case State::Hold: return glm::vec4(0.55f, 0.55f, 0.55f, 1.0f);
+    case State::Waiting: return glm::vec4(1.0f, 0.85f, 0.15f, 1.0f);
+    case State::Moving: return glm::vec4(0.25f, 0.9f, 0.4f, 1.0f);
+    case State::Arrived: return glm::vec4(0.3f, 0.6f, 1.0f, 1.0f);
+    case State::Failed: return glm::vec4(1.0f, 0.25f, 0.25f, 1.0f);
+    default: return glm::vec4(0.8f, 0.2f, 0.8f, 1.0f);
+    }
+}
+}
+
+AISystem::AISystem(IRenderAdapter* renderer)
+    : m_renderer(renderer)
+{
 }
 
 void AISystem::setEnabled(bool enabled)
@@ -508,4 +528,113 @@ void AISystem::update(World& world, float deltaTime)
     m_stats.pending = m_pending.size();
     m_stats.updateMs = millisecondsSince(start);
     m_stats.peakMs = std::max(m_stats.peakMs, m_stats.updateMs);
+}
+
+void AISystem::debugDraw(World& world)
+{
+    if (!m_enabled || !m_renderer)
+        return;
+
+    m_renderer->beginDebugDraw();
+
+    const auto drawCell = [this](glm::ivec2 cell, float lowY, float highY, const glm::vec4& color)
+    {
+        m_renderer->drawDebugAABB(
+            glm::vec3(cell.x - 0.5f, lowY, cell.y - 0.5f),
+            glm::vec3(cell.x + 0.5f, highY, cell.y + 0.5f),
+            color);
+    };
+
+    // Layer 1: navigation grid — arena bounds and blocked cells.
+    if (m_debugLayers.navGrid)
+    {
+        m_renderer->drawDebugAABB(
+            glm::vec3(m_minimum.x - 0.5f, 0.01f, m_minimum.y - 0.5f),
+            glm::vec3(m_maximum.x + 0.5f, 0.01f, m_maximum.y + 0.5f),
+            glm::vec4(0.45f, 0.45f, 0.55f, 1.0f));
+        for (int cellIndex = 0; cellIndex < static_cast<int>(m_blocked.size()); ++cellIndex)
+        {
+            if (m_blocked[cellIndex])
+                drawCell(cellAt(cellIndex), 0.01f, 0.06f, glm::vec4(1.0f, 0.55f, 0.1f, 0.85f));
+        }
+    }
+
+    // Layer 2: perception — what each obstacle contributes to the grid
+    // (rasterization includes the clearance padding) and every agent's start cell.
+    if (m_debugLayers.perception)
+    {
+        std::vector<bool> footprint(index(m_maximum) + 1);
+        for (const EntityId obstacle : m_obstacles)
+        {
+            const auto* transform = rootTransform(world, obstacle);
+            if (!transform)
+                continue;
+            std::fill(footprint.begin(), footprint.end(), false);
+            try
+            {
+                rasterize(*transform, transform->position, footprint);
+            }
+            catch (const std::invalid_argument&)
+            {
+                continue;
+            }
+            for (int cellIndex = 0; cellIndex < static_cast<int>(footprint.size()); ++cellIndex)
+            {
+                if (footprint[cellIndex])
+                    drawCell(cellAt(cellIndex), 0.07f, 0.12f, glm::vec4(0.9f, 0.25f, 0.25f, 0.55f));
+            }
+        }
+
+        auto& components = world.getComponentPool<AIAgent>();
+        for (size_t i = 0; i < components.size(); ++i)
+        {
+            const auto* transform = rootTransform(world, components.entities()[i]);
+            if (!transform)
+                continue;
+            if (const auto cell = locate(transform->position))
+                drawCell(*cell, 0.13f, 0.18f, glm::vec4(0.2f, 0.85f, 1.0f, 0.7f));
+        }
+    }
+
+    auto& components = world.getComponentPool<AIAgent>();
+    const size_t agentCount = components.size();
+    for (size_t i = 0; i < agentCount; ++i)
+    {
+        const EntityId entity = components.entities()[i];
+        const auto* transform = rootTransform(world, entity);
+        if (!transform)
+            continue;
+        const auto& agent = components.components()[i].navigation();
+
+        // Layer 3: state marker above the agent and its goal cell.
+        if (m_debugLayers.states)
+        {
+            m_renderer->drawDebugSphere(
+                glm::vec3(transform->position.x, 0.85f, transform->position.z),
+                0.14f, stateColor(agent.state));
+            if (agent.goal)
+                drawCell(*agent.goal, 0.19f, 0.24f, glm::vec4(0.2f, 0.95f, 0.4f, 0.9f));
+        }
+
+        // Layer 4: remaining route as a polyline from the current position.
+        if (m_debugLayers.paths && !agent.path.empty())
+        {
+            constexpr float pathY = 0.26f;
+            glm::vec3 previous(transform->position.x, pathY, transform->position.z);
+            const glm::vec4 color(0.5f, 0.85f, 1.0f, 0.9f);
+            for (const glm::ivec2 waypoint : agent.path)
+            {
+                const glm::vec3 point(waypoint.x, pathY, waypoint.y);
+                m_renderer->drawDebugLine(previous, point, color);
+                previous = point;
+            }
+            if (agent.goal)
+            {
+                const glm::vec3 goal(agent.goal->x, pathY, agent.goal->y);
+                m_renderer->drawDebugLine(previous, goal, color);
+            }
+        }
+    }
+
+    m_renderer->endDebugDraw();
 }

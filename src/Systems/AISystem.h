@@ -10,12 +10,24 @@
 #include <vector>
 
 class Transform;
+class IRenderAdapter;
 
 class AISystem final : public ISystem
 {
 public:
     using State = AIAgent::State;
     using PathResult = AIAgent::PathResult;
+
+    // Toggleable debug visualization layers: perception, states and paths.
+    struct DebugLayers
+    {
+        bool navGrid = true;    // arena bounds + blocked navigation cells
+        bool perception = true; // per-obstacle rasterization + agent start cells
+        bool states = true;     // state markers above agents + goal cells
+        bool paths = true;      // remaining route of every agent
+    };
+
+    explicit AISystem(IRenderAdapter* renderer = nullptr);
 
     struct Stats
     {
@@ -52,6 +64,14 @@ public:
     static const char* stateName(State state);
     static const char* resultName(PathResult result);
 
+    // Draws the toggleable debug layers. Called from the render phase AFTER the
+    // scene mesh pass so that depth testing keeps the overlay correctly
+    // occluded by world geometry (lines drawn during update get painted over).
+    void debugDraw(World& world);
+
+    DebugLayers& debugLayers() { return m_debugLayers; }
+    const DebugLayers& debugLayers() const { return m_debugLayers; }
+
 private:
     bool perceive(World& world, std::vector<EntityId>& agents);
     void decide(World& world);
@@ -74,5 +94,7 @@ private:
     std::unordered_set<EntityId> m_queued;
     std::vector<bool> m_blocked;
     EntityId m_invalidObstacle = INVALID_ENTITY;
+    IRenderAdapter* m_renderer = nullptr;
+    DebugLayers m_debugLayers;
     Stats m_stats;
 };
