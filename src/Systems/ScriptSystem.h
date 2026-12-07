@@ -24,7 +24,7 @@ public:
 		const nlohmann::json& fieldOverrides)>;
 
 	ScriptSystem(SpawnFunction spawnFunction, PrefabSpawnFunction prefabSpawnFunction);
-	~ScriptSystem();
+	~ScriptSystem() override;
 
 	virtual void update(World& world, float deltaTime) override;
 	virtual void setEnabled(bool isEnabled) override;

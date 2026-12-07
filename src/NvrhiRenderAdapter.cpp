@@ -1,4 +1,7 @@
 #include "NvrhiRenderAdapter.h"
+#include "Gameplay/EvacuationDemo.h"
+#include "Components/AIAgent.h"
+#include "Systems/AISystem.h"
 
 #include <cmath>
 #include <filesystem>
@@ -63,21 +66,18 @@ NvrhiRenderAdapter::NvrhiRenderAdapter(bool vulkan, bool verify)
     g_instance = this;
     RenderApi::setAdapter(this);
 
-    // Debug/testing switch: run the per-object path even though instancing is implemented.
     if (std::getenv("ENGINE_DISABLE_INSTANCING"))
     {
         m_instancingEnabled = false;
         m_indirectDrawEnabled = false;
-        LOG_INFO("NvrhiRenderAdapter: instancing disabled via ENGINE_DISABLE_INSTANCING");
+        LOG_INFO("NvrhiRenderAapter: instancing disabled via ENGINE_DISABLE_INSTANCING");
     }
-    // Debug/testing switch: keep batching but submit plain instanced draws instead of indirect.
     if (std::getenv("ENGINE_DISABLE_INDIRECT"))
     {
         m_indirectDrawEnabled = false;
         LOG_INFO("NvrhiRenderAdapter: indirect draw disabled via ENGINE_DISABLE_INDIRECT");
     }
 
-    // Debug/testing hook: run engine-console commands ("a; b; ..."), one per frame.
     if (const char* commands = std::getenv("ENGINE_CONSOLE_CMD"))
     {
         std::string all = commands;
@@ -100,7 +100,6 @@ NvrhiRenderAdapter::NvrhiRenderAdapter(bool vulkan, bool verify)
         }
     }
 
-    // Debug/testing switch: run --verify as a single pass (skip the equivalence check).
     if (std::getenv("ENGINE_VERIFY_SINGLE_PASS"))
     {
         m_verifySinglePass = true;
@@ -178,7 +177,6 @@ void NvrhiRenderAdapter::render(World* world)
 
     if (m_headless)
     {
-        // No window, no UI: the world update already submitted the scene.
         return;
     }
 
@@ -218,22 +216,19 @@ void NvrhiRenderAdapter::render(World* world)
 
 void NvrhiRenderAdapter::runFrames(const std::function<void()>& frame)
 {
-    gpu->run(frame); // pass 0: throws when the scene verification itself fails
+    gpu->run(frame);
 
     if (!m_verify || m_verifySinglePass)
     {
         return;
     }
 
-    // Second verification pass with batching disabled. The frames must match the
-    // first pass pixel for pixel; otherwise the instanced path diverges from the
-    // per-object path and the process exits with a failure.
     LOG_INFO("Equivalence check: second pass, instancing disabled");
     setInstancingEnabled(false);
     setIndirectDrawEnabled(false);
     glfwSetWindowShouldClose(m_window, GLFW_FALSE);
     gpu->setVerifyPass(1);
-    gpu->run(frame); // pass 1: throws when the scene verification itself fails
+    gpu->run(frame);
 
     if (!gpu->compareVerifyFrames())
     {
@@ -471,7 +466,6 @@ void NvrhiRenderAdapter::setShaderProgram(const ShaderProgram* shaderProgram)
 void NvrhiRenderAdapter::setMaterial(const Material *material)
 {
     currentMaterial = material;
-
 }
 
 void NvrhiRenderAdapter::setLights(const std::vector<Light*>& lights)
@@ -688,7 +682,6 @@ void NvrhiRenderAdapter::renderUI()
 
 bool NvrhiRenderAdapter::canDeleteEntity(EntityId entity) const
 {
-    // Play mode restores the scene on Stop, and scripts may hold the entity
     return !m_isPlaying && m_world && entity != INVALID_ENTITY && m_world->isValidEntity(entity);
 }
 
@@ -715,7 +708,6 @@ void NvrhiRenderAdapter::applyPendingDelete()
 
     HierarchyUtils::destroyRecursive(m_world, entity);
 
-    // The selection may have been the entity or one of its children; -1 is "nothing selected" in the editor
     if (!m_world->isValidEntity(m_selectedEntity))
     {
         m_selectedEntity = -1;
@@ -730,7 +722,6 @@ void NvrhiRenderAdapter::applyPendingDelete()
 
 void NvrhiRenderAdapter::renderPrefabFieldsEditor()
 {
-    // Follow the file until the user starts editing, then keep the local copy
     if (!m_editedPrefabDirty)
     {
         std::optional<Script> script = m_prefabLibrary->getScript(m_editedPrefab);
@@ -806,7 +797,6 @@ void NvrhiRenderAdapter::renderPrefabPanel()
     {
         ImGui::PushID(name.c_str());
 
-        // Instances created here are scene entities; during Play only scripts spawn
         ImGui::BeginDisabled(m_isPlaying);
         if (ImGui::SmallButton("Add to scene"))
         {
@@ -817,7 +807,6 @@ void NvrhiRenderAdapter::renderPrefabPanel()
 
         ImGui::SameLine();
 
-        // Template data may change during Play too: it only affects the next spawn
         if (ImGui::Selectable(name.c_str(), m_editedPrefab == name))
         {
             if (m_editedPrefab != name)
@@ -842,7 +831,6 @@ void NvrhiRenderAdapter::renderPrefabPanel()
     const bool hasSelection = m_selectedEntity != INVALID_ENTITY && m_world->isValidEntity(m_selectedEntity);
     if (hasSelection)
     {
-        // Suggest the selected entity's name once per selection
         if (m_prefabSaveNameEntity != m_selectedEntity)
         {
             m_prefabSaveNameEntity = m_selectedEntity;
@@ -925,11 +913,13 @@ void NvrhiRenderAdapter::renderUIViewport()
             ImVec2(0, 0),
             ImVec2(1, 1));
 
-        if (ScriptSystem* scripts = ScriptEngine::getInstance().getActiveSystem())
+        const auto* scripts = ScriptEngine::getInstance().getActiveSystem();
+        const auto* evacuation = m_world ? m_world->getSystem<EvacuationDemo>() : nullptr;
+        if (scripts || (evacuation && !evacuation->hud().empty()))
         {
             ImDrawList* drawList = ImGui::GetWindowDrawList();
             const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-            const float flash = scripts->getScreenFlashAlpha();
+            const float flash = scripts ? scripts->getScreenFlashAlpha() : 0.0f;
             if (flash > 0.001f)
             {
                 drawScreenFlash(scripts->getScreenFlashColor(), flash, imagePos, imageSize);
@@ -942,16 +932,22 @@ void NvrhiRenderAdapter::renderUIViewport()
             }
             ImVec2 textPos(imagePos.x + 12.0f, hudTop);
 
-            for (const auto& [key, text] : scripts->getHud())
+            const auto drawHudLine = [&](const std::string& text)
             {
                 const ImVec2 size = ImGui::CalcTextSize(text.c_str());
                 drawList->AddRectFilled(ImVec2(textPos.x - 4.0f, textPos.y - 2.0f),
                     ImVec2(textPos.x + size.x + 4.0f, textPos.y + size.y + 2.0f), IM_COL32(0, 0, 0, 150), 3.0f);
                 drawList->AddText(textPos, IM_COL32(255, 255, 255, 255), text.c_str());
                 textPos.y += lineHeight;
-            }
+            };
+            if (scripts)
+                for (const auto& line : scripts->getHud())
+                    drawHudLine(line.second);
+            if (evacuation)
+                for (const auto& line : evacuation->hud())
+                    drawHudLine(line);
 
-            if (!scripts->getHudCenter().empty())
+            if (scripts && !scripts->getHudCenter().empty())
             {
                 drawCenterMessage(scripts->getHudCenter(), imagePos, imageSize);
             }
@@ -1439,6 +1435,53 @@ void NvrhiRenderAdapter::renderInspector()
         }
     }
 
+    if (auto* agent = m_world->getComponent<AIAgent>(m_selectedEntity))
+    {
+        if (ImGui::CollapsingHeader("AI Agent", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            ImGui::PushID("AI Agent");
+            float speed = agent->speed;
+            if (ImGui::DragFloat("Speed", &speed, 0.05f) && std::isfinite(speed) && speed > 0.0f)
+                agent->speed = speed;
+
+            ImGui::BeginDisabled(m_isPlaying);
+            int behaviour = static_cast<int>(agent->behaviour);
+            if (ImGui::Combo("Behaviour", &behaviour, "Manual\0Evacuation\0"))
+                agent->behaviour = static_cast<AIAgent::Behaviour>(behaviour);
+            if (ImGui::Button("Remove AI Agent"))
+                m_world->getComponentPool<AIAgent>().removeComponent(m_selectedEntity);
+            ImGui::EndDisabled();
+            if (m_isPlaying)
+            {
+                const auto& navigation = agent->navigation();
+                ImGui::Text("State: %s", AISystem::stateName(navigation.state));
+                if (navigation.goal)
+                    ImGui::Text("Goal XZ: (%d, %d)", navigation.goal->x, navigation.goal->y);
+                else
+                    ImGui::TextUnformatted("Goal: none");
+                if (navigation.lastResult)
+                    ImGui::Text("Last search: %s", AISystem::resultName(*navigation.lastResult));
+                if (ImGui::TreeNode("Path", "Remaining waypoints (%zu)", navigation.path.size()))
+                {
+                    if (ImGui::BeginChild("Waypoints", ImVec2(0, 100), true))
+                    {
+                        ImGuiListClipper clipper;
+                        clipper.Begin(static_cast<int>(navigation.path.size()));
+                        while (clipper.Step())
+                            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+                            {
+                                const auto& point = navigation.path[i];
+                                ImGui::Text("%d. (%d, %d)", i + 1, point.x, point.y);
+                            }
+                    }
+                    ImGui::EndChild();
+                    ImGui::TreePop();
+                }
+            }
+            ImGui::PopID();
+        }
+    }
+
     if (ImGui::CollapsingHeader("+ Add Component", ImGuiTreeNodeFlags_DefaultOpen))
     {
         // Tag
@@ -1517,6 +1560,12 @@ void NvrhiRenderAdapter::renderInspector()
             }
         }
 
+        if (!m_world->getComponentPool<AIAgent>().hasComponent(m_selectedEntity))
+        {
+            if (ImGui::MenuItem("Add AI Agent", nullptr, false, !m_isPlaying))
+                m_world->getComponentPool<AIAgent>().addComponent(m_selectedEntity, AIAgent{});
+        }
+
         // Script
         if (!m_world->getComponentPool<Script>().hasComponent(m_selectedEntity))
         {
@@ -1552,7 +1601,6 @@ void NvrhiRenderAdapter::renderInspector()
         ScriptSystem* activeScripts = ScriptEngine::getInstance().getActiveSystem();
         const bool isPlaying = activeScripts != nullptr;
 
-        // Prefab instance: compare with the template, apply or revert
         PrefabInstance* instance = m_world->getComponent<PrefabInstance>(m_selectedEntity);
         std::optional<Script> prefabScript;
         if (instance && m_prefabLibrary)
@@ -1606,7 +1654,6 @@ void NvrhiRenderAdapter::renderInspector()
 
                 if (ImGui::Button("Revert to prefab"))
                 {
-                    // Scene references are not part of the template, keep them
                     nlohmann::json reverted = prefabScript->fields.is_object()
                         ? prefabScript->fields : nlohmann::json::object();
                     for (const auto& item : script->fields.items())
@@ -2376,7 +2423,6 @@ void NvrhiRenderAdapter::renderAssetBrowser()
                     auto meshResource = AssetLoader::getInstance().requestMesh(asset.path);
                     if (meshResource && meshResource->isValid())
                     {
-                        // Aliasing pointer: keeps the cached Resource alive while the mesh is used
                         m_selectedMesh = std::shared_ptr<Mesh>(meshResource, meshResource->get());
                     }
                 }
@@ -2468,8 +2514,6 @@ void NvrhiRenderAdapter::SizeCallback(ImGuiSizeCallbackData* data)
 
 void NvrhiRenderAdapter::addLogEntry(LogLevel level, const std::string& message)
 {
-    // The message arrives already formatted by Logger ("[time] [LEVEL] text"),
-    // so the panel shows it verbatim instead of adding a second timestamp.
     LogEntry entry;
     entry.message = message;
     entry.level = level;

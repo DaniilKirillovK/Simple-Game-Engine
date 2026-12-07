@@ -23,6 +23,15 @@ FetchContent_Declare(dxc
     URL_HASH SHA256=9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4
     SOURCE_SUBDIR unused)
 FetchContent_MakeAvailable(dxc)
+
+set(SPIRV_REFLECT_EXECUTABLE OFF)
+set(SPIRV_REFLECT_STATIC_LIB ON)
+set(SPIRV_REFLECT_INSTALL OFF)
+FetchContent_Declare(spirv_reflect
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Reflect.git
+    GIT_TAG 62ca825c692334ed758027b908c5aafbbc76243f)
+FetchContent_MakeAvailable(spirv_reflect)
+
 add_library(engine_device STATIC
     "${donut_SOURCE_DIR}/src/app/DeviceManager.cpp"
     "${donut_SOURCE_DIR}/src/app/dx12/DeviceManager_DX12.cpp"

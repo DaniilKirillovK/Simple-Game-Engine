@@ -1,0 +1,511 @@
+#include "Systems/AISystem.h"
+
+#include "Components/AIAgent.h"
+#include "Components/Hierarchy.h"
+#include "Components/Transform.h"
+#include "Logger.h"
+#include "World.h"
+#include "tracy/Tracy.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <queue>
+#include <stdexcept>
+
+namespace
+{
+using Clock = std::chrono::steady_clock;
+
+float millisecondsSince(Clock::time_point start)
+{
+    return std::chrono::duration<float, std::milli>(Clock::now() - start).count();
+}
+
+Transform* rootTransform(World& world, EntityId entity)
+{
+    if (!world.isValidEntity(entity))
+        return nullptr;
+    const auto* hierarchy = world.getComponent<Hierarchy>(entity);
+    if (hierarchy && hierarchy->parent != INVALID_ENTITY)
+        return nullptr;
+    return world.getComponent<Transform>(entity);
+}
+
+bool finite(glm::vec3 value)
+{
+    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
+}
+}
+
+void AISystem::setEnabled(bool enabled)
+{
+    m_enabled = enabled;
+}
+
+void AISystem::stop(World& world)
+{
+    setEnabled(false);
+    for (auto& agent : world.getComponentPool<AIAgent>().components())
+        agent.m_navigation = {};
+    m_obstacles.clear();
+    m_pending.clear();
+    m_queued.clear();
+    m_invalidObstacle = INVALID_ENTITY;
+    m_stats = {};
+    configure({-15, -11}, {15, 11}, 0.28f, 4);
+}
+
+void AISystem::configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance, size_t pathsPerFrame)
+{
+    if (m_stats.agents || !m_pending.empty() || !m_obstacles.empty())
+        throw std::logic_error("Configure navigation before registering agents or obstacles");
+    if (minimum.x < -4096 || minimum.y < -4096 || maximum.x > 4096 || maximum.y > 4096 ||
+        minimum.x > maximum.x || minimum.y > maximum.y ||
+        maximum.x - minimum.x >= 256 || maximum.y - minimum.y >= 256 ||
+        !std::isfinite(clearance) || clearance < 0.0f || pathsPerFrame == 0)
+        throw std::invalid_argument("Invalid navigation grid bounds, clearance or frame budget");
+    m_minimum = minimum;
+    m_maximum = maximum;
+    m_clearance = clearance;
+    m_stats.pathsPerFrame = pathsPerFrame;
+    m_blocked.clear();
+}
+
+void AISystem::addAgent(World& world, EntityId entity, float speed)
+{
+    const auto* transform = rootTransform(world, entity);
+    const AIAgent component(speed);
+    if (!transform || !component.hasValidSpeed())
+        throw std::invalid_argument("A navigation agent requires a root Transform and positive finite speed");
+    auto& agents = world.getComponentPool<AIAgent>();
+    if (agents.hasComponent(entity))
+        throw std::invalid_argument("Entity already has an AI Agent component");
+    agents.addComponent(entity, component);
+}
+
+void AISystem::removeAgent(World& world, EntityId entity)
+{
+    world.getComponentPool<AIAgent>().removeComponent(entity);
+    cancelRequest(entity);
+}
+
+void AISystem::cancelRequest(EntityId entity)
+{
+    if (m_queued.erase(entity))
+        m_pending.erase(std::remove(m_pending.begin(), m_pending.end(), entity), m_pending.end());
+}
+
+void AISystem::addObstacle(World& world, EntityId entity)
+{
+    if (!rootTransform(world, entity))
+        throw std::invalid_argument("A navigation obstacle requires a root Transform");
+    m_obstacles.insert(entity);
+}
+
+void AISystem::removeObstacle(EntityId entity)
+{
+    m_obstacles.erase(entity);
+}
+
+bool AISystem::tryMoveObstacle(World& world, EntityId entity, glm::vec3 position) const
+{
+    auto* transform = rootTransform(world, entity);
+    if (!transform || !m_obstacles.count(entity) || !finite(position))
+        throw std::invalid_argument("Expected a registered obstacle and finite destination");
+    std::vector<bool> blocked(index(m_maximum) + 1);
+    rasterize(*transform, position, blocked);
+    for (const EntityId agent : world.getComponentPool<AIAgent>().entities())
+    {
+        const auto* body = rootTransform(world, agent);
+        const auto cell = body ? locate(body->position) : std::nullopt;
+        if (cell && blocked[index(*cell)])
+            return false;
+    }
+    transform->position = position;
+    transform->markDirty();
+    return true;
+}
+
+bool AISystem::setGoal(World& world, EntityId entity, glm::ivec2 goal)
+{
+    auto* component = world.getComponent<AIAgent>(entity);
+    if (!m_enabled || !component || !component->hasValidSpeed() || !rootTransform(world, entity))
+        return false;
+    auto& agent = component->m_navigation;
+    if (agent.goal != goal)
+    {
+        agent.goal = goal;
+        request(entity, agent, true);
+    }
+    return true;
+}
+
+void AISystem::clearGoal(World& world, EntityId entity)
+{
+    if (auto* agent = world.getComponent<AIAgent>(entity))
+        agent->m_navigation = {};
+    cancelRequest(entity);
+}
+
+std::optional<AISystem::State> AISystem::agentState(World& world, EntityId entity) const
+{
+    const auto* agent = world.getComponent<AIAgent>(entity);
+    if (!m_enabled || !agent || !agent->hasValidSpeed() || !rootTransform(world, entity))
+        return std::nullopt;
+    return agent->navigation().state;
+}
+
+void AISystem::setBudgetEnabled(bool enabled)
+{
+    m_stats.budgetEnabled = enabled;
+    m_stats.peakMs = 0.0f;
+}
+
+void AISystem::resetMeasurements()
+{
+    m_stats.results.fill(0);
+    m_stats.firstProcessed = m_stats.firstQueued = 0;
+    m_stats.firstSearchMs = m_stats.peakMs = 0.0f;
+}
+
+const char* AISystem::stateName(State state)
+{
+    switch (state)
+    {
+    case State::Hold: return "Holding";
+    case State::Waiting: return "Waiting for a route";
+    case State::Moving: return "Moving";
+    case State::Arrived: return "Arrived";
+    case State::Failed: return "Route failed";
+    default: return "Unknown";
+    }
+}
+
+const char* AISystem::resultName(PathResult result)
+{
+    switch (result)
+    {
+    case PathResult::Found: return "route found";
+    case PathResult::InvalidStart: return "start outside navigable area";
+    case PathResult::InvalidGoal: return "target outside arena";
+    case PathResult::BlockedGoal: return "target blocked";
+    case PathResult::Unreachable: return "no route to target";
+    default: return "unknown path result";
+    }
+}
+
+void AISystem::request(EntityId entity, AIAgent::Navigation& agent, bool keepCurrentLeg)
+{
+    if (!keepCurrentLeg)
+        agent.path.clear();
+    else if (agent.path.size() > 1)
+        agent.path.resize(1);
+    if (m_queued.insert(entity).second)
+        m_pending.push_back(entity);
+    agent.lastResult.reset();
+    agent.state = State::Waiting;
+}
+
+bool AISystem::contains(glm::ivec2 cell) const
+{
+    return cell.x >= m_minimum.x && cell.x <= m_maximum.x &&
+           cell.y >= m_minimum.y && cell.y <= m_maximum.y;
+}
+
+int AISystem::index(glm::ivec2 cell) const
+{
+    const int width = m_maximum.x - m_minimum.x + 1;
+    return (cell.y - m_minimum.y) * width + cell.x - m_minimum.x;
+}
+
+glm::ivec2 AISystem::cellAt(int indexValue) const
+{
+    const int width = m_maximum.x - m_minimum.x + 1;
+    return m_minimum + glm::ivec2(indexValue % width, indexValue / width);
+}
+
+std::optional<glm::ivec2> AISystem::locate(glm::vec3 position) const
+{
+    const float x = std::floor(position.x + 0.5f);
+    const float z = std::floor(position.z + 0.5f);
+    if (!(x >= m_minimum.x && x <= m_maximum.x && z >= m_minimum.y && z <= m_maximum.y))
+        return std::nullopt;
+    return glm::ivec2(static_cast<int>(x), static_cast<int>(z));
+}
+
+void AISystem::rasterize(const Transform& transform, glm::vec3 position, std::vector<bool>& blocked) const
+{
+    const auto matrix = transform.getLocalMatrix();
+    const glm::vec3 extents = (glm::abs(glm::vec3(matrix[0])) + glm::abs(glm::vec3(matrix[1])) +
+                               glm::abs(glm::vec3(matrix[2]))) * 0.5f;
+    if (!finite(extents) || !finite(position))
+        throw std::invalid_argument("Navigation obstacle has a non-finite transform");
+
+    const float padding = m_clearance + 0.5f;
+    const float minX = std::max(static_cast<float>(m_minimum.x), std::ceil(position.x - extents.x - padding));
+    const float maxX = std::min(static_cast<float>(m_maximum.x), std::floor(position.x + extents.x + padding));
+    const float minZ = std::max(static_cast<float>(m_minimum.y), std::ceil(position.z - extents.z - padding));
+    const float maxZ = std::min(static_cast<float>(m_maximum.y), std::floor(position.z + extents.z + padding));
+    if (minX > maxX || minZ > maxZ)
+        return;
+    for (int z = static_cast<int>(minZ); z <= maxZ; ++z)
+        for (int x = static_cast<int>(minX); x <= maxX; ++x)
+            blocked[index({x, z})] = true;
+}
+
+bool AISystem::perceive(World& world, std::vector<EntityId>& agents)
+{
+    auto& components = world.getComponentPool<AIAgent>();
+    agents.reserve(components.size());
+    for (size_t i = 0; i < components.size(); ++i)
+    {
+        const EntityId entity = components.entities()[i];
+        auto& component = components.components()[i];
+        auto& agent = component.m_navigation;
+        const auto* transform = rootTransform(world, entity);
+        if (!transform || !component.hasValidSpeed())
+        {
+            if (agent.goal || agent.lastPosition)
+                agent = {};
+            continue;
+        }
+        agents.push_back(entity);
+        std::optional<glm::vec2> position;
+        if (locate(transform->position))
+            position.emplace(transform->position.x, transform->position.z);
+        if (agent.goal && agent.lastPosition != position)
+            request(entity, agent);
+        agent.lastPosition = position;
+    }
+    // ECS destruction may remove a queued component between updates.
+    const auto isStale = [&](EntityId entity)
+    {
+        const auto* component = components.getComponent(entity);
+        if (component && component->navigation().state == State::Waiting)
+            return false;
+        m_queued.erase(entity);
+        return true;
+    };
+    m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(), isStale), m_pending.end());
+
+    std::vector<bool> blocked(index(m_maximum) + 1);
+    for (auto it = m_obstacles.begin(); it != m_obstacles.end();)
+    {
+        if (const auto* transform = rootTransform(world, *it))
+        {
+            try
+            {
+                rasterize(*transform, transform->position, blocked);
+            }
+            catch (const std::invalid_argument& error)
+            {
+                if (m_invalidObstacle != *it)
+                    LOG_WARNING(std::string(error.what()) + " (entity " + std::to_string(*it) + "). Navigation paused.");
+                m_invalidObstacle = *it;
+                return false;
+            }
+            ++it;
+        }
+        else
+        {
+            it = m_obstacles.erase(it);
+        }
+    }
+    m_invalidObstacle = INVALID_ENTITY;
+    if (blocked != m_blocked)
+    {
+        bool opened = false;
+        if (blocked.size() == m_blocked.size())
+        {
+            for (size_t i = 0; i < blocked.size() && !opened; ++i)
+                opened = m_blocked[i] && !blocked[i];
+        }
+        m_blocked.swap(blocked);
+        const auto isBlocked = [this](glm::ivec2 cell) { return m_blocked[index(cell)]; };
+        for (const EntityId entity : agents)
+        {
+            auto& agent = components.getComponent(entity)->m_navigation;
+            if (!agent.goal)
+                continue;
+
+            const auto cell = locate(world.getComponent<Transform>(entity)->position);
+            const bool startFree = cell && !isBlocked(*cell);
+            // While moving between centers, the current cell is part of the swept leg
+            // even though the path deque already contains only future waypoints.
+            if (agent.state == State::Waiting)
+            {
+                if (!startFree || (!agent.path.empty() && isBlocked(agent.path.front())))
+                    agent.path.clear();
+            }
+            else if (agent.state == State::Failed)
+            {
+                if (opened && startFree && contains(*agent.goal) && !isBlocked(*agent.goal))
+                    request(entity, agent);
+            }
+            else if (!startFree || std::any_of(agent.path.begin(), agent.path.end(), isBlocked))
+            {
+                const bool keepCurrentLeg = startFree && !agent.path.empty() && !isBlocked(agent.path.front());
+                request(entity, agent, keepCurrentLeg);
+            }
+        }
+    }
+    return true;
+}
+
+AISystem::PathResult AISystem::search(glm::ivec2 start, glm::ivec2 goal, std::deque<glm::ivec2>& path) const
+{
+    if (!contains(start) || m_blocked[index(start)])
+        return PathResult::InvalidStart;
+    if (!contains(goal))
+        return PathResult::InvalidGoal;
+    if (m_blocked[index(goal)])
+        return PathResult::BlockedGoal;
+
+    struct Node
+    {
+        int estimate;
+        int cost;
+        int index;
+        bool operator>(const Node& other) const
+        {
+            if (estimate != other.estimate)
+                return estimate > other.estimate;
+            if (cost != other.cost)
+                return cost < other.cost;
+            return index > other.index;
+        }
+    };
+    const auto distance = [goal](glm::ivec2 cell)
+    {
+        return std::abs(cell.x - goal.x) + std::abs(cell.y - goal.y);
+    };
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> frontier;
+    std::vector<int> costs(m_blocked.size(), (std::numeric_limits<int>::max)());
+    std::vector<int> parents(m_blocked.size(), -1);
+    costs[index(start)] = 0;
+    frontier.push({distance(start), 0, index(start)});
+    const std::array<glm::ivec2, 4> offsets{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+    const int target = index(goal);
+    while (!frontier.empty())
+    {
+        const Node node = frontier.top();
+        frontier.pop();
+        if (node.cost != costs[node.index])
+            continue;
+        if (node.index == target)
+        {
+            for (int step = target; step != -1; step = parents[step])
+                path.push_front(cellAt(step));
+            return PathResult::Found;
+        }
+        for (const glm::ivec2 offset : offsets)
+        {
+            const glm::ivec2 next = cellAt(node.index) + offset;
+            if (!contains(next))
+                continue;
+            const int nextIndex = index(next);
+            const int cost = node.cost + 1;
+            if (m_blocked[nextIndex] || cost >= costs[nextIndex])
+                continue;
+            costs[nextIndex] = cost;
+            parents[nextIndex] = node.index;
+            frontier.push({cost + distance(next), cost, nextIndex});
+        }
+    }
+    return PathResult::Unreachable;
+}
+
+void AISystem::decide(World& world)
+{
+    const auto start = Clock::now();
+    const size_t queued = m_pending.size();
+    const size_t count = m_stats.budgetEnabled ? std::min(queued, m_stats.pathsPerFrame) : queued;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const EntityId entity = m_pending.front();
+        m_pending.pop_front();
+        m_queued.erase(entity);
+        auto& agent = world.getComponent<AIAgent>(entity)->m_navigation;
+        auto cell = locate(world.getComponent<Transform>(entity)->position);
+        if (cell && !agent.path.empty())
+            cell = agent.path.front();
+        agent.path.clear();
+        const auto result = cell ? search(*cell, *agent.goal, agent.path) : PathResult::InvalidStart;
+        agent.lastResult = result;
+        ++m_stats.results[static_cast<size_t>(result)];
+        agent.state = result == PathResult::Found ? State::Moving : State::Failed;
+    }
+    if (count && !m_stats.firstProcessed)
+    {
+        m_stats.firstProcessed = count;
+        m_stats.firstQueued = queued;
+        m_stats.firstSearchMs = millisecondsSince(start);
+    }
+}
+
+void AISystem::act(World& world, const std::vector<EntityId>& agents, float deltaTime)
+{
+    auto& components = world.getComponentPool<AIAgent>();
+    for (const EntityId entity : agents)
+    {
+        auto& component = *components.getComponent(entity);
+        auto& agent = component.m_navigation;
+        if (!agent.path.empty())
+        {
+            auto& transform = *world.getComponent<Transform>(entity);
+            glm::vec2 position = *agent.lastPosition;
+            float remaining = component.speed * deltaTime;
+            while (!agent.path.empty())
+            {
+                const glm::vec2 target(agent.path.front());
+                const glm::vec2 offset = target - position;
+                const float distance = glm::length(offset);
+                if (distance > remaining)
+                {
+                    position += offset * (remaining / distance);
+                    break;
+                }
+                position = target;
+                agent.path.pop_front();
+                remaining -= distance;
+            }
+            if (position != *agent.lastPosition)
+            {
+                transform.position.x = position.x;
+                transform.position.z = position.y;
+                transform.markDirty();
+                agent.lastPosition = position;
+            }
+            if (agent.path.empty() && agent.state == State::Moving)
+                agent.state = State::Arrived;
+        }
+        ++m_stats.states[static_cast<size_t>(agent.state)];
+    }
+}
+
+void AISystem::update(World& world, float deltaTime)
+{
+    ZoneScopedN("AISystem::update");
+    if (!m_enabled || (m_pending.empty() && m_obstacles.empty() && m_stats.agents == 0
+                       && world.getComponentPool<AIAgent>().size() == 0))
+        return;
+    const auto start = Clock::now();
+    m_stats.states.fill(0);
+    std::vector<EntityId> agents;
+    if (perceive(world, agents))
+    {
+        decide(world);
+        act(world, agents, std::isfinite(deltaTime) ? std::max(0.0f, deltaTime) : 0.0f);
+    }
+    else
+    {
+        for (const EntityId entity : agents)
+            ++m_stats.states[static_cast<size_t>(world.getComponent<AIAgent>(entity)->navigation().state)];
+    }
+    m_stats.agents = agents.size();
+    m_stats.pending = m_pending.size();
+    m_stats.updateMs = millisecondsSince(start);
+    m_stats.peakMs = std::max(m_stats.peakMs, m_stats.updateMs);
+}

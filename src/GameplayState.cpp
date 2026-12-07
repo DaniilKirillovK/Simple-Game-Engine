@@ -8,6 +8,8 @@
 #include "Systems/PhysicsSystem.h"
 #include "Systems/TransformSystem.h"
 #include "Systems/ScriptSystem.h"
+#include "Systems/AISystem.h"
+#include "Gameplay/EvacuationDemo.h"
 #include "InputHandler.h"
 
 #include <filesystem>
@@ -45,8 +47,11 @@ void GameplayState::onEnter()
         [this](const std::string& prefab, const glm::vec3& position, const nlohmann::json& fieldOverrides) {
             return m_prefabs->instantiate(*m_world, prefab, position, fieldOverrides);
         }));
+    m_world->addSystem(std::make_unique<EvacuationDemo>());
+    m_world->addSystem(std::make_unique<AISystem>());
     m_world->addSystem(std::make_unique<TransformSystem>());
-    m_world->addSystem(std::make_unique<RenderSystem>(&m_renderer));
+    // The instancing equivalence check uses the original per-object submission order.
+    m_world->addSystem(std::make_unique<RenderSystem>(&m_renderer, !m_verify));
 
     if (m_verify)
     {
@@ -90,9 +95,11 @@ void GameplayState::update(float deltaTime)
     ZoneScoped;
 
     ScriptSystem* scriptSystem = m_world->getSystem<ScriptSystem>();
-    if (scriptSystem && scriptSystem->consumeRestartRequest() && m_playModeActive)
+    const bool scriptRestart = scriptSystem && scriptSystem->consumeRestartRequest();
+    const bool evacuationRestart = m_world->getSystem<EvacuationDemo>()->consumeRestartRequest();
+    if (m_playModeActive && (scriptRestart || evacuationRestart))
     {
-        LOG_INFO("Restart requested by a script");
+        LOG_INFO("Gameplay restart requested");
         exitPlayMode();
         enterPlayMode();
     }
@@ -146,6 +153,8 @@ void GameplayState::enterPlayMode()
     }
 
     m_playModeActive = true;
+    m_world->getSystem<AISystem>()->setEnabled(true);
+    m_world->getSystem<EvacuationDemo>()->start(*m_world);
 
     if (ScriptSystem* scriptSystem = m_world->getSystem<ScriptSystem>())
     {
@@ -161,6 +170,9 @@ void GameplayState::exitPlayMode()
     {
         scriptSystem->stop();
     }
+
+    m_world->getSystem<EvacuationDemo>()->setEnabled(false);
+    m_world->getSystem<AISystem>()->stop(*m_world);
 
     if (PhysicsSystem* physicsSystem = m_world->getSystem<PhysicsSystem>())
     {

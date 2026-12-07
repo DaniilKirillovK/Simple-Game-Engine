@@ -1,4 +1,5 @@
 #include "GpuRenderer.h"
+#include "ShaderReflection.h"
 #include "ViewportSwapChain.h"
 #include "NvrhiRenderAdapter.h"
 #include "Components/MeshRenderer.h"
@@ -106,12 +107,8 @@ struct GpuRenderer::State
     bool errors = false;
     bool presentedEditorWindow = false;
 
-    // The scene background clear colour, the single source of truth for the
-    // "geometry pixels" metric (frame pixels that differ from it are geometry).
     rhi::Color clearColor{ 0.1f, 0.1f, 0.15f, 1 };
 
-    // In-memory frame comparison between verification passes: pass 0 stores its RGB
-    // payload, pass 1 compares against it while the frame is still on the CPU.
     std::vector<uint8_t> verifyPass0Rgb;
     bool verifyEquivalenceRan = false;
     bool verifyEquivalenceEqual = true;
@@ -132,7 +129,12 @@ struct GpuRenderer::State
     std::unordered_map<uint32_t, rhi::TextureHandle> textures;
     using BindingKey = std::tuple<uint32_t, bool, rhi::IBuffer*>;
     std::map<BindingKey, rhi::BindingSetHandle> bindings;
-    std::unordered_map<uint32_t, rhi::ShaderHandle> shaders;
+    struct CompiledShader
+    {
+        rhi::ShaderHandle handle;
+        ShaderReflection reflection;
+    };
+    std::unordered_map<uint32_t, CompiledShader> shaders;
 
     rhi::IFramebuffer* guiTarget = nullptr;
     std::vector<ViewportSwapChain*> pendingWindows;
@@ -142,14 +144,14 @@ struct GpuRenderer::State
     rhi::BufferHandle guiVertices;
     rhi::BufferHandle guiIndices;
     rhi::BufferHandle lineVertices;
-    rhi::BufferHandle instanceIdentity; // 1-instance identity data, bound when a shader reads no instances
-    std::vector<rhi::BufferHandle> instanceBuffers; // one structured buffer per batch in a frame
-    size_t instanceBufferCursor = 0;                // resets every frame
-    std::vector<rhi::BufferHandle> indirectArgBuffers; // one indirect-args buffer per batch in a frame
-    size_t indirectArgsCursor = 0;                     // resets every frame
+    rhi::BufferHandle instanceIdentity;
+    std::vector<rhi::BufferHandle> instanceBuffers;
+    size_t instanceBufferCursor = 0;
+    std::vector<rhi::BufferHandle> indirectArgBuffers;
+    size_t indirectArgsCursor = 0;
 
     RenderStats statsCounters;
-    bool batchInfoLogged = false; // debug: one batch dump per verify pass
+    bool batchInfoLogged = false;
 
     ComPtr<IDxcUtils> utils;
     ComPtr<IDxcCompiler3> compiler;
@@ -239,9 +241,6 @@ struct GpuRenderer::State
         commands->writeBuffer(storage, data, size);
     }
 
-    // Uploads per-instance transforms into a structured buffer (stride 64: one float4x4).
-    // Each batch in a frame gets its own buffer from the pool: nvrhi's D3D12 backend must not
-    // see two writeBuffer + draw cycles on the same buffer within one command list.
     rhi::IBuffer* instances(const std::vector<InstanceData>& data)
     {
         const size_t bytes = data.size() * sizeof(InstanceData);
@@ -269,10 +268,6 @@ struct GpuRenderer::State
         return buffer;
     }
 
-    // Uploads indirect draw arguments into a pooled indirect-arguments buffer.
-    // Like the instance buffers, each batch in a frame gets its own buffer: nvrhi's
-    // D3D12 backend must not see several writeBuffer + executeIndirect cycles on
-    // one buffer within a single command list.
     rhi::IBuffer* indirect(const void* args, size_t bytes)
     {
         const size_t capacity = std::max<size_t>(bytes, 256);
@@ -329,9 +324,15 @@ struct GpuRenderer::State
             attrs[2].setName("TEXCOORD").setFormat(rhi::Format::RG32_FLOAT)
                 .setOffset(mesh ? offsetof(SceneInput, uv) : offsetof(OverlayInput, uv)).setElementStride(stride);
 
+            const auto& vertexShader = shaders.at(program.vertex);
+            const auto& pixelShader = shaders.at(program.pixel);
+            vertexShader.reflection.validateVertexInputs(attrs, std::size(attrs), vulkan);
+            vertexShader.reflection.validateBindings(*layout->getDesc(), vulkan);
+            pixelShader.reflection.validateBindings(*layout->getDesc(), vulkan);
+
             rhi::GraphicsPipelineDesc desc;
-            desc.VS = shaders.at(program.vertex);
-            desc.PS = shaders.at(program.pixel);
+            desc.VS = vertexShader.handle;
+            desc.PS = pixelShader.handle;
             desc.inputLayout = device->createInputLayout(attrs, 3, desc.VS);
             desc.bindingLayouts = {layout};
             desc.primType = pass == Pass::Lines ? rhi::PrimitiveType::LineList : rhi::PrimitiveType::TriangleList;
@@ -524,7 +525,7 @@ bool GpuRenderer::setupCommonResources()
         .addItem(rhi::BindingLayoutItem::Texture_SRV(0))
         .addItem(rhi::BindingLayoutItem::StructuredBuffer_SRV(1))
         .addItem(rhi::BindingLayoutItem::Sampler(0)));
-    // Keep enough Vulkan buffer versions for the unbatched instancing demo across frames in flight.
+
     s.constants = s.device->createBuffer(rhi::BufferDesc().setByteSize(sizeof(DrawConstants))
         .setIsConstantBuffer(true).setIsVolatile(true).setMaxVersions(32768));
     s.sampler = s.device->createSampler(rhi::SamplerDesc().setAllFilters(true));
@@ -532,8 +533,6 @@ bool GpuRenderer::setupCommonResources()
     uint32_t white = 0xffffffff;
     s.white = s.upload(&white, 1, 1);
 
-    // Identity instance data, bound for every non-instanced draw so that the
-    // binding set always covers slot 1 of the binding layout.
     {
         s.instanceIdentity = s.device->createBuffer(rhi::BufferDesc().setByteSize(sizeof(InstanceData)).setStructStride(64)
             .enableAutomaticStateTracking(rhi::ResourceStates::ShaderResource));
@@ -576,9 +575,6 @@ bool GpuRenderer::initializeHeadless(int width, int height)
 
     if (!s.vulkan)
     {
-        // Pick the same discrete GPU as the editor: the adapter with the most
-        // dedicated video memory. Otherwise the headless device may land on the
-        // integrated GPU and the golden images become machine-configuration noise.
         if (!s.manager->CreateInstance(params)) return false;
 
         std::vector<donut::app::AdapterInfo> adapters;
@@ -715,6 +711,19 @@ uint32_t GpuRenderer::compileShader(const std::string& source, ShaderType type)
         return 0;
     }
 
+    ShaderReflection reflection;
+    try
+    {
+        reflection = s.vulkan
+            ? ShaderReflection::fromSpirv(blob->GetBufferPointer(), blob->GetBufferSize(), vs)
+            : ShaderReflection::fromDxil(*s.utils.Get(), *result.Get(), vs);
+    }
+    catch (const std::runtime_error& error)
+    {
+        LOG_ERROR(std::string("Shader reflection failed: ") + error.what());
+        return 0;
+    }
+
     auto shader = s.device->createShader(rhi::ShaderDesc().setShaderType(vs ? rhi::ShaderType::Vertex : rhi::ShaderType::Pixel),
         blob->GetBufferPointer(), blob->GetBufferSize());
     if (!shader)
@@ -723,7 +732,7 @@ uint32_t GpuRenderer::compileShader(const std::string& source, ShaderType type)
     }
 
     uint32_t id = s.nextShader++;
-    s.shaders.emplace(id, shader);
+    s.shaders.emplace(id, State::CompiledShader{ std::move(shader), std::move(reflection) });
 
     return id;
 }
@@ -760,7 +769,9 @@ uint32_t GpuRenderer::sceneTexture() const
 void GpuRenderer::run(const std::function<void()>& frame)
 {
     auto& s = *state;
-    s.manager->m_callbacks.beforeFrame = [](DeviceManager& manager, uint32_t) { manager.RenderNextFrameWhileUnfocused(); };
+    s.manager->m_callbacks.beforeFrame = [](DeviceManager& manager, uint32_t) { 
+        manager.RenderNextFrameWhileUnfocused(); 
+    };
 
     s.manager->m_callbacks.beforeRender = [&](DeviceManager&, uint32_t) {
         s.commands->open();
@@ -807,9 +818,6 @@ void GpuRenderer::run(const std::function<void()>& frame)
             std::ofstream image(file, std::ios::binary);
             image << "P6\n" << desc.width << ' ' << desc.height << "\n255\n";
 
-            // "Geometry pixels" = pixels that differ from the clear colour. The clear
-            // colour is the frame background by construction, so this count is a real
-            // measure of how much of the frame is covered by geometry (scene-independent).
             const uint8_t bgR = uint8_t(s.clearColor.r * 255.0f);
             const uint8_t bgG = uint8_t(s.clearColor.g * 255.0f);
             const uint8_t bgB = uint8_t(s.clearColor.b * 255.0f);
@@ -833,8 +841,6 @@ void GpuRenderer::run(const std::function<void()>& frame)
 
             s.device->unmapStagingTexture(readback);
 
-            // Equivalence check: compare the passes in memory while this frame is on
-            // the CPU. The PPM files stay only as human-readable artifacts.
             if (s.verifyPass == 0)
             {
                 s.verifyPass0Rgb = std::move(frame);
@@ -914,6 +920,7 @@ uint32_t GpuRenderer::uploadTexture(const TextureData& data)
 
     return state->upload(rgba.data(), data.width, data.height, true);
 }
+
 void GpuRenderer::destroyTexture(uint32_t id)
 {
     for (auto it = state->bindings.begin(); it != state->bindings.end();)
@@ -924,6 +931,7 @@ void GpuRenderer::destroyTexture(uint32_t id)
     state->textures.erase(id); 
 
 }
+
 void GpuRenderer::releaseMesh(const Mesh* mesh) 
 { 
     state->meshes.erase(mesh); 
@@ -1215,10 +1223,10 @@ void GpuRenderer::drawGui(const ImDrawData& data)
             auto graphics = s.graphics(Pass::Gui, s.overlay, tex, s.instanceIdentity);
 
             auto& rect = graphics.viewport.scissorRects[0];
-            rect.minX = std::max(0, int((cmd.ClipRect.x - data.DisplayPos.x)*data.FramebufferScale.x));
-            rect.minY = std::max(0, int((cmd.ClipRect.y - data.DisplayPos.y)*data.FramebufferScale.y));
-            rect.maxX = std::min(rect.maxX, int((cmd.ClipRect.z - data.DisplayPos.x)*data.FramebufferScale.x));
-            rect.maxY = std::min(rect.maxY, int((cmd.ClipRect.w - data.DisplayPos.y)*data.FramebufferScale.y));
+            rect.minX = std::max(0, int((cmd.ClipRect.x - data.DisplayPos.x) * data.FramebufferScale.x));
+            rect.minY = std::max(0, int((cmd.ClipRect.y - data.DisplayPos.y) * data.FramebufferScale.y));
+            rect.maxX = std::min(rect.maxX, int((cmd.ClipRect.z - data.DisplayPos.x) * data.FramebufferScale.x));
+            rect.maxY = std::min(rect.maxY, int((cmd.ClipRect.w - data.DisplayPos.y) * data.FramebufferScale.y));
             if (rect.width() <= 0 || rect.height() <= 0) continue;
 
             graphics.addVertexBuffer(rhi::VertexBufferBinding().setBuffer(s.guiVertices));

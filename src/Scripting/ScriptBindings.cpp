@@ -8,6 +8,7 @@
 #include "Scripting/ScriptFields.h"
 #include "Scripting/EntityReferenceData.h"
 #include "Systems/ScriptSystem.h"
+#include "Systems/AISystem.h"
 #include "World.h"
 #include "InputHandler.h"
 #include "Logger.h"
@@ -81,6 +82,13 @@ ScriptSystem& activeSystem()
 World& activeWorld()
 {
 	return activeSystem().getWorld();
+}
+
+static AISystem& navigation()
+{
+	auto* system = activeWorld().getSystem<AISystem>();
+	if (!system) throw std::runtime_error("Navigation system is unavailable in this world");
+	return *system;
 }
 
 IRenderAdapter* scriptRenderAdapter()
@@ -637,6 +645,60 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 	m.def("hud", [](const std::string& key, const std::string& text) { activeSystem().setHudLine(key, text); },
 		"key"_a, "text"_a, "Shows a HUD line over the viewport until Stop; lines are ordered by key");
 	m.def("hud_clear", [](const std::string& key) { activeSystem().clearHud(key); }, "key"_a = "");
+	auto ai = m.def_submodule("ai", "Native agent navigation for the active Play scene");
+	ai.def("configure", [](int minX, int maxX, int minZ, int maxZ, float clearance, size_t pathsPerFrame)
+	{
+		navigation().configure({minX, minZ}, {maxX, maxZ}, clearance, pathsPerFrame);
+	}, "min_x"_a, "max_x"_a, "min_z"_a, "max_z"_a, "clearance"_a, "paths_per_frame"_a);
+	ai.def("add_agent", [](const EntityHandle& entity, float speed)
+	{
+		requireValid(entity);
+		navigation().addAgent(activeWorld(), entity.id, speed);
+	}, "entity"_a, "speed"_a);
+	ai.def("remove_agent", [](const EntityHandle& entity)
+	{
+		requireValid(entity);
+		navigation().removeAgent(activeWorld(), entity.id);
+	}, "entity"_a);
+	ai.def("add_obstacle", [](const EntityHandle& entity)
+	{
+		requireValid(entity);
+		navigation().addObstacle(activeWorld(), entity.id);
+	}, "entity"_a);
+	ai.def("remove_obstacle", [](const EntityHandle& entity)
+	{
+		requireValid(entity);
+		navigation().removeObstacle(entity.id);
+	}, "entity"_a);
+	ai.def("move_obstacle", [](const EntityHandle& entity, const glm::vec3& position)
+	{
+		requireValid(entity);
+		return navigation().tryMoveObstacle(activeWorld(), entity.id, position);
+	}, "entity"_a, "position"_a);
+	ai.def("set_goal", [](const EntityHandle& entity, int x, int z)
+	{
+		requireValid(entity);
+		if (!navigation().setGoal(activeWorld(), entity.id, {x, z}))
+			throw std::invalid_argument("A navigation agent requires an AI Agent component, root Transform and positive finite speed");
+	}, "entity"_a, "x"_a, "z"_a);
+	ai.def("set_budget_enabled", [](bool enabled) { navigation().setBudgetEnabled(enabled); }, "enabled"_a);
+	ai.def("reset_measurements", [] { navigation().resetMeasurements(); });
+	ai.def("stats", []
+	{
+		using State = AISystem::State;
+		using Result = AISystem::PathResult;
+		const auto& stats = navigation().stats();
+		py::dict failures;
+		for (size_t i = static_cast<size_t>(Result::InvalidStart); i < stats.results.size(); ++i)
+			if (stats.results[i])
+				failures[AISystem::resultName(static_cast<Result>(i))] = stats.results[i];
+		return py::dict("agents"_a = stats.agents, "moving"_a = stats.states[static_cast<size_t>(State::Moving)],
+			"arrived"_a = stats.states[static_cast<size_t>(State::Arrived)],
+			"failed"_a = stats.states[static_cast<size_t>(State::Failed)], "pending"_a = stats.pending,
+			"first_processed"_a = stats.firstProcessed, "first_queued"_a = stats.firstQueued,
+			"first_search_ms"_a = stats.firstSearchMs, "update_ms"_a = stats.updateMs, "peak_ms"_a = stats.peakMs,
+			"budget_enabled"_a = stats.budgetEnabled, "paths_per_frame"_a = stats.pathsPerFrame, "failures"_a = failures);
+	});
 	m.def("screen_flash", [](const glm::vec3& color, float alpha, float duration)
 		{
 			activeSystem().setScreenFlash(color, std::clamp(alpha, 0.0f, 1.0f), std::max(0.0f, duration));

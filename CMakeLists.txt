@@ -26,6 +26,8 @@ set(ASSIMP_LIB_NAME "assimp-vc143-mt")
 add_executable(${PROJECT_NAME} ${IMGUI_SOURCES} ${IMGUIZMO_DIR} "GameEngine.cpp" "src/Application.cpp" "src/Logger.cpp" "src/GameplayState.cpp" "src/InputHandler.cpp" "src/NvrhiRenderAdapter.cpp" "src/GpuRenderer.cpp" "src/ViewportSwapChain.cpp" "src/Entity.cpp" "src/Component.cpp" "src/ComponentPool.cpp" "src/World.cpp" "src/RenderTest.cpp" "src/Systems/RenderSystem.cpp" "src/Systems/CameraSystem.cpp" "src/Systems/MovementSystem.cpp" "src/Resources/Resource.cpp" "src/Resources/ResourceManager.cpp" "src/Resources/MeshLoader/MeshLoader.cpp" "src/Resources/ShaderLoader/ShaderLoader.cpp" "src/Resources/TextureLoader/TextureLoader.cpp" "src/Resources/TextureLoader/Texture.cpp" "src/Systems/PhysicsSystem.cpp" "src/Utils/HierarchyUtils.cpp" "src/Utils/json.hpp" "src/Systems/TransformSystem.cpp" "src/Utils/Serialization/SceneSerializer.cpp" "src/Utils/Assets/AssetsUtils.cpp" "external/tracy/TracyClient.cpp" "src/JobSystem/JobSystem.cpp" "src/Resources/AssetLoader.cpp" "src/Scripting/ScriptEngine.cpp" "src/Scripting/ScriptBindings.cpp" "src/Scripting/ScriptConsole.cpp" "src/Utils/RayCast.cpp" "src/Utils/EntityBounds.cpp" "src/Systems/TriggerTracker.cpp" "src/Systems/ScriptSystem.cpp" "src/Gameplay/PrefabLibrary.cpp" "src/Scripting/ScriptInspector.h" "src/Scripting/EntityReferenceData.h")
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE TRACY_ENABLE)
+target_sources(${PROJECT_NAME} PRIVATE src/ShaderReflection.cpp)
+target_sources(${PROJECT_NAME} PRIVATE src/Systems/AISystem.cpp src/Gameplay/EvacuationDemo.cpp)
 target_compile_definitions(${PROJECT_NAME} PRIVATE ENGINE_SCRIPTS_SOURCE_DIR="${CMAKE_SOURCE_DIR}/scripts")
 target_compile_definitions(${PROJECT_NAME} PRIVATE ENGINE_PREFABS_SOURCE_DIR="${CMAKE_SOURCE_DIR}/assets/prefabs")
 if(MSVC)
@@ -56,6 +58,7 @@ target_link_libraries(${PROJECT_NAME}
     python312
     "${dxc_SOURCE_DIR}/lib/x64/dxcompiler.lib"
     engine_device
+    spirv-reflect-static
 )
 
 

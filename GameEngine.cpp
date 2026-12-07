@@ -9,9 +9,6 @@ int main(int argc, char** argv) try
 
     LOG_INFO("Starting engine...");
 
-    // Automated offscreen render test: fixed scene + fixed camera, no window,
-    // compared with golden images using tolerance thresholds.
-    //   GameEngine --render-test [d3d12|vulkan|all] [--update-reference] [--golden <dir>]
     if (argc >= 2 && std::string(argv[1]) == "--render-test")
     {
         std::string api = "all";

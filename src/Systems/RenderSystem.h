@@ -17,7 +17,7 @@ public:
 		float submissionCpuMs = 0.0f;
 	};
 
-	RenderSystem(IRenderAdapter* renderAdapter);
+	RenderSystem(IRenderAdapter* renderAdapter, bool sortDraws = true);
 	virtual void update(World& world, float deltaTime) override;
 	virtual void setEnabled(bool isEnabled) override;
 	void setFrustumCullingEnabled(bool enabled) { m_frustumCullingEnabled = enabled; }
@@ -27,6 +27,7 @@ public:
 private:
 	bool m_isEnabled = true;
 	IRenderAdapter* m_renderAdapter = nullptr;
+	bool m_sortDraws;
 
 	std::vector<Light*> m_lights;
 	bool m_frustumCullingEnabled = true;

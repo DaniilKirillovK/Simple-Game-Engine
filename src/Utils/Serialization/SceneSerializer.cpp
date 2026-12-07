@@ -4,6 +4,7 @@
 #include "Logger.h"
 #include <set>
 #include "Components/Material.h"
+#include "Components/AIAgent.h"
 #include "Resources/ResourceManager.h"
 #include "Resources/AssetLoader.h"
 #include "MeshFactory.h"
@@ -69,7 +70,7 @@ bool SceneSerializer::loadScene(IRenderAdapter& renderAdapter, World& world, con
 nlohmann::json SceneSerializer::serializeWorld(World& world)
 {
     nlohmann::json j;
-    j["version"] = 1;
+    j["version"] = 2;
 
     std::vector<EntityId> allEntities(world.getEntities().begin(), world.getEntities().end());
     std::sort(allEntities.begin(), allEntities.end());
@@ -124,6 +125,13 @@ nlohmann::json SceneSerializer::serializeEntity(World& world, EntityId e)
     {
         ej["camera"] = serializeCamera(*t);
     }
+    if (const auto* agent = world.getComponent<AIAgent>(e))
+    {
+        ej["ai_agent"] = {
+            {"speed", agent->speed},
+            {"behaviour", agent->behaviour == AIAgent::Behaviour::Evacuation ? "evacuation" : "manual"}
+        };
+    }
     if (auto* t = world.getComponent<Script>(e))
     {
         ej["script"] = serializeScript(*t);
@@ -161,6 +169,33 @@ void SceneSerializer::deserializeWorld(IRenderAdapter& renderAdapter, World& wor
     for (const auto& [newId, entityJson] : entitiesData)
     {
         deserializeEntity(renderAdapter, world, newId, *entityJson, idMap);
+    }
+
+    // Version 1 of the evacuation scene encoded its cohort and speeds in the demo.
+    if (j.value("version", 1) == 1)
+    {
+        const auto& tags = world.getComponentPool<Tag>();
+        const bool legacyEvacuation = std::any_of(tags.components().begin(), tags.components().end(),
+            [](const Tag& tag) { return tag.name == "Evacuation"; });
+        if (legacyEvacuation)
+        {
+            auto& agents = world.getComponentPool<AIAgent>();
+            size_t index = 0;
+            for (const auto& entry : entitiesData)
+            {
+                const EntityId entity = entry.first;
+                const auto* tag = world.getComponent<Tag>(entity);
+                if (!tag || tag->name != "Evacuee")
+                    continue;
+                if (!agents.hasComponent(entity))
+                {
+                    AIAgent agent(3.0f + static_cast<float>(index % 5) * 0.15f);
+                    agent.behaviour = AIAgent::Behaviour::Evacuation;
+                    agents.addComponent(entity, agent);
+                }
+                ++index;
+            }
+        }
     }
 
     // Pass 3: hierarchy links
@@ -216,6 +251,18 @@ void SceneSerializer::deserializeEntity(
     apply("collider", &deserializeCollider, Collider{});
     apply("hierarchy", &deserializeHierarchy, Hierarchy{});
     apply("camera", &deserializeCamera, Camera{});
+    apply("ai_agent", [](AIAgent& agent, const nlohmann::json& j)
+    {
+        AIAgent loaded(j.value("speed", 3.0f));
+        if (!loaded.hasValidSpeed())
+            throw std::invalid_argument("ai_agent speed must be positive and finite");
+        const auto behaviour = j.value("behaviour", std::string("manual"));
+        if (behaviour == "evacuation")
+            loaded.behaviour = AIAgent::Behaviour::Evacuation;
+        else if (behaviour != "manual")
+            throw std::invalid_argument("Unknown ai_agent behaviour: " + behaviour);
+        agent = loaded;
+    }, AIAgent{});
 
     if (ej.contains("script"))
     {

@@ -1,8 +1,10 @@
 #include "Systems/RenderSystem.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
 #include <map>
 #include <string>
+#include <string_view>
 #include <cstring>
 #include "Components/Transform.h"
 #include "Components/MeshRenderer.h"
@@ -62,8 +64,8 @@ namespace
     {
         uint32_t vertexShader = 0;
         uint32_t pixelShader = 0;
-        std::string vsPath;
-        std::string fsPath;
+        std::string_view vsPath;
+        std::string_view fsPath;
         uint32_t texture = 0;
         bool hasTexture = false;
         FloatBytes<4> diffuse;
@@ -105,10 +107,36 @@ namespace
         const Material* material = nullptr;
         std::vector<InstanceData> instances;
     };
+
+    bool canSortDraw(const Material& material)
+    {
+        // Default.frag outputs diffuseColor.a. Custom shaders may output any alpha.
+        const std::string_view path = material.fragmentShaderPath;
+        const size_t separator = path.find_last_of("/\\");
+        const std::string_view filename = path.substr(separator == path.npos ? 0 : separator + 1);
+        return filename == "Default.frag" && material.diffuseColor.a == 1.0f;
+    }
+
+    MaterialKey materialKey(const Material& material)
+    {
+        const auto& diffuse = material.diffuseColor;
+        const auto& specular = material.specularColor;
+        return {
+            material.shaderProgram.vertex,
+            material.shaderProgram.pixel,
+            material.vertexShaderPath,
+            material.fragmentShaderPath,
+            material.diffuseTexture ? material.diffuseTexture->m_handle : 0,
+            material.hasTexture,
+            {{diffuse.r, diffuse.g, diffuse.b, diffuse.a}},
+            {{specular.r, specular.g, specular.b, specular.a}},
+            material.shininess
+        };
+    }
 }
 
-RenderSystem::RenderSystem(IRenderAdapter* renderAdapter)
-    : m_renderAdapter(renderAdapter)
+RenderSystem::RenderSystem(IRenderAdapter* renderAdapter, bool sortDraws)
+    : m_renderAdapter(renderAdapter), m_sortDraws(sortDraws)
 {
 }
 
@@ -153,8 +181,6 @@ void RenderSystem::update(World& world, float)
     const float* viewPtr = glm::value_ptr(viewMatrix);
     const float* projPtr = glm::value_ptr(projectionMatrix);
 
-    // The camera matrices are per-frame state, shared by every submission path
-    // (per-object draws AND batched instanced draws).
     m_renderAdapter->setViewMatrix(viewPtr);
     m_renderAdapter->setProjectionMatrix(projPtr);
 
@@ -204,7 +230,6 @@ void RenderSystem::update(World& world, float)
     m_statistics.visibilityCpuMs = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - visibilityStart).count();
 
-    // Submits one renderer through the classic per-object path.
     auto drawSingle = [&](MeshRenderer& r, EntityId entity)
     {
         Transform* tr = tPool.getComponent(entity);
@@ -224,7 +249,6 @@ void RenderSystem::update(World& world, float)
         ++m_statistics.submitted;
     };
 
-    // A renderer can be instanced only when it uses the instancing-aware vertex shader.
     auto instancingCompatible = [](const MeshRenderer& r)
     {
         return r.material && r.material->shaderProgram.vertex && r.material->shaderProgram.pixel
@@ -237,11 +261,7 @@ void RenderSystem::update(World& world, float)
         ZoneScopedN("Render submission");
         if (m_renderAdapter->isInstancingEnabled())
         {
-            // Batch renderers by (mesh data, material data): identical mesh + material = one draw call.
             std::map<BatchKey, Batch> batches;
-            // Draw order must match the per-object path exactly (depth ties at coplanar
-            // surfaces break by draw order), so batches are flushed in the order of
-            // their first occurrence in the entity iteration.
             std::map<size_t, BatchKey> batchOrder;
 
             for (size_t i : m_visibleRenderers)
@@ -268,19 +288,7 @@ void RenderSystem::update(World& world, float)
                 key.mesh.first.v[0] = first.x; key.mesh.first.v[1] = first.y; key.mesh.first.v[2] = first.z;
                 key.mesh.last.v[0] = last.x; key.mesh.last.v[1] = last.y; key.mesh.last.v[2] = last.z;
 
-                key.material.vertexShader = r.material->shaderProgram.vertex;
-                key.material.pixelShader = r.material->shaderProgram.pixel;
-                key.material.vsPath = r.material->vertexShaderPath;
-                key.material.fsPath = r.material->fragmentShaderPath;
-                key.material.hasTexture = r.material->hasTexture;
-                key.material.texture = r.material->diffuseTexture ? r.material->diffuseTexture->m_handle : 0;
-                const glm::vec4& diffuse = r.material->diffuseColor;
-                key.material.diffuse.v[0] = diffuse.r; key.material.diffuse.v[1] = diffuse.g;
-                key.material.diffuse.v[2] = diffuse.b; key.material.diffuse.v[3] = diffuse.a;
-                const glm::vec4& specular = r.material->specularColor;
-                key.material.specular.v[0] = specular.r; key.material.specular.v[1] = specular.g;
-                key.material.specular.v[2] = specular.b; key.material.specular.v[3] = specular.a;
-                key.material.shininess = r.material->shininess;
+                key.material = materialKey(*r.material);
 
                 Batch& batch = batches[key];
                 if (!batch.mesh)
@@ -308,6 +316,22 @@ void RenderSystem::update(World& world, float)
         }
         else
         {
+            if (m_sortDraws)
+            {
+                ZoneScopedN("Sort opaque draw calls");
+                const auto byDrawState = [&](size_t a, size_t b) {
+                    return materialKey(*renderers[a].material) < materialKey(*renderers[b].material);
+                };
+                auto first = m_visibleRenderers.begin();
+                for (auto draw = first; draw != m_visibleRenderers.end(); ++draw)
+                {
+                    if (canSortDraw(*renderers[*draw].material)) continue;
+                    std::stable_sort(first, draw, byDrawState);
+                    first = draw + 1;
+                }
+                std::stable_sort(first, m_visibleRenderers.end(), byDrawState);
+            }
+
             for (size_t i : m_visibleRenderers)
             {
                 auto& r = renderers[i];
