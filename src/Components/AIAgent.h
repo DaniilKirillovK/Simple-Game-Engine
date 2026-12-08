@@ -4,6 +4,7 @@
 
 #include <glm/glm.hpp>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <optional>
 
@@ -45,6 +46,9 @@ public:
         std::deque<glm::ivec2> path;
         std::optional<PathResult> lastResult;
         std::optional<glm::vec2> lastPosition;
+        // Monotonic version of the newest navigation request: queue entries
+        // carrying an older version are stale and get cancelled.
+        uint64_t requestVersion = 0;
     };
 
     AIAgent() = default;

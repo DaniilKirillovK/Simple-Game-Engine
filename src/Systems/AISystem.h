@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <unordered_set>
 #include <vector>
 
@@ -17,6 +18,15 @@ class AISystem final : public ISystem
 public:
     using State = AIAgent::State;
     using PathResult = AIAgent::PathResult;
+
+    // Processing order for queued navigation requests. Lower value = earlier.
+    enum class RequestPriority : uint8_t
+    {
+        Blocked = 0, // the agent's route or start cell became blocked — it is stuck
+        Goal = 1,    // explicit goal change from gameplay code
+        Normal = 2,  // teleport re-request, retry after the goal opened, initial fill
+        Count = 3
+    };
 
     // Toggleable debug visualization layers: perception, states and paths.
     struct DebugLayers
@@ -33,8 +43,11 @@ public:
     {
         std::array<unsigned, static_cast<size_t>(State::Count)> states{};
         std::array<unsigned, static_cast<size_t>(PathResult::Count)> results{};
+        std::array<unsigned, static_cast<size_t>(RequestPriority::Count)> searchesByPriority{};
         size_t agents = 0;
         size_t pending = 0;
+        uint64_t cancelled = 0;    // queued requests removed as stale before processing
+        uint64_t staleSkipped = 0; // entries invalid at processing time (defense in depth)
         size_t firstProcessed = 0;
         size_t firstQueued = 0;
         float firstSearchMs = 0.0f;
@@ -63,6 +76,7 @@ public:
     std::optional<State> agentState(World& world, EntityId entity) const;
     static const char* stateName(State state);
     static const char* resultName(PathResult result);
+    static const char* priorityName(RequestPriority priority);
 
     // Draws the toggleable debug layers. Called from the render phase AFTER the
     // scene mesh pass so that depth testing keeps the overlay correctly
@@ -77,7 +91,8 @@ private:
     void decide(World& world);
     void act(World& world, const std::vector<EntityId>& agents, float deltaTime);
     void cancelRequest(EntityId entity);
-    void request(EntityId entity, AIAgent::Navigation& agent, bool keepCurrentLeg = false);
+    void request(EntityId entity, AIAgent::Navigation& agent, RequestPriority priority,
+        bool keepCurrentLeg = false);
     PathResult search(glm::ivec2 start, glm::ivec2 goal, std::deque<glm::ivec2>& path) const;
     void rasterize(const Transform& transform, glm::vec3 position, std::vector<bool>& blocked) const;
     bool contains(glm::ivec2 cell) const;
@@ -85,13 +100,23 @@ private:
     glm::ivec2 cellAt(int index) const;
     std::optional<glm::ivec2> locate(glm::vec3 position) const;
 
+    // One queued path search. `version` must equal Navigation::requestVersion to
+    // be processed; otherwise the request was superseded and is cancelled.
+    struct Request
+    {
+        EntityId entity = INVALID_ENTITY;
+        uint64_t version = 0;
+        RequestPriority priority = RequestPriority::Normal;
+        uint64_t sequence = 0; // global enqueue order: deterministic tie-break
+    };
+
     bool m_enabled = false;
     glm::ivec2 m_minimum{-15, -11};
     glm::ivec2 m_maximum{15, 11};
     float m_clearance = 0.28f;
     std::unordered_set<EntityId> m_obstacles;
-    std::deque<EntityId> m_pending;
-    std::unordered_set<EntityId> m_queued;
+    std::vector<Request> m_pending;
+    uint64_t m_sequence = 0;
     std::vector<bool> m_blocked;
     EntityId m_invalidObstacle = INVALID_ENTITY;
     IRenderAdapter* m_renderer = nullptr;

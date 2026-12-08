@@ -687,17 +687,24 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 	{
 		using State = AISystem::State;
 		using Result = AISystem::PathResult;
+		using Priority = AISystem::RequestPriority;
 		const auto& stats = navigation().stats();
 		py::dict failures;
 		for (size_t i = static_cast<size_t>(Result::InvalidStart); i < stats.results.size(); ++i)
 			if (stats.results[i])
 				failures[AISystem::resultName(static_cast<Result>(i))] = stats.results[i];
+		py::dict priorities;
+		for (size_t i = 0; i < stats.searchesByPriority.size(); ++i)
+			if (stats.searchesByPriority[i])
+				priorities[AISystem::priorityName(static_cast<Priority>(i))] = stats.searchesByPriority[i];
 		return py::dict("agents"_a = stats.agents, "moving"_a = stats.states[static_cast<size_t>(State::Moving)],
 			"arrived"_a = stats.states[static_cast<size_t>(State::Arrived)],
 			"failed"_a = stats.states[static_cast<size_t>(State::Failed)], "pending"_a = stats.pending,
+			"cancelled"_a = stats.cancelled, "stale_skipped"_a = stats.staleSkipped,
 			"first_processed"_a = stats.firstProcessed, "first_queued"_a = stats.firstQueued,
 			"first_search_ms"_a = stats.firstSearchMs, "update_ms"_a = stats.updateMs, "peak_ms"_a = stats.peakMs,
-			"budget_enabled"_a = stats.budgetEnabled, "paths_per_frame"_a = stats.pathsPerFrame, "failures"_a = failures);
+			"budget_enabled"_a = stats.budgetEnabled, "paths_per_frame"_a = stats.pathsPerFrame,
+			"failures"_a = failures, "searches_by_priority"_a = priorities);
 	});
 	m.def("screen_flash", [](const glm::vec3& color, float alpha, float duration)
 		{

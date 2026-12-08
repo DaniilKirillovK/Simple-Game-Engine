@@ -1830,6 +1830,14 @@ void NvrhiRenderAdapter::renderAiDebug()
     const auto& stats = ai->stats();
     ImGui::Text("Agents %zu | Pending %zu | Update %.2f ms | Peak %.2f ms",
         stats.agents, stats.pending, stats.updateMs, stats.peakMs);
+    ImGui::Text("Cancelled %llu | Stale skipped %llu",
+        static_cast<unsigned long long>(stats.cancelled),
+        static_cast<unsigned long long>(stats.staleSkipped));
+    using Priority = AISystem::RequestPriority;
+    ImGui::Text("Searches: blocked %u | goal %u | normal %u",
+        stats.searchesByPriority[static_cast<size_t>(Priority::Blocked)],
+        stats.searchesByPriority[static_cast<size_t>(Priority::Goal)],
+        stats.searchesByPriority[static_cast<size_t>(Priority::Normal)]);
     ImGui::TextDisabled("Layers draw only while the AI system is active (Play mode).");
 
     ImGui::End();

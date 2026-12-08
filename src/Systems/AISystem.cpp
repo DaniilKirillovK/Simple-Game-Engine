@@ -71,7 +71,7 @@ void AISystem::stop(World& world)
         agent.m_navigation = {};
     m_obstacles.clear();
     m_pending.clear();
-    m_queued.clear();
+    m_sequence = 0;
     m_invalidObstacle = INVALID_ENTITY;
     m_stats = {};
     configure({-15, -11}, {15, 11}, 0.28f, 4);
@@ -113,8 +113,16 @@ void AISystem::removeAgent(World& world, EntityId entity)
 
 void AISystem::cancelRequest(EntityId entity)
 {
-    if (m_queued.erase(entity))
-        m_pending.erase(std::remove(m_pending.begin(), m_pending.end(), entity), m_pending.end());
+    // The queued search no longer matches the agent's state: it is stale.
+    for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
+    {
+        if (it->entity == entity)
+        {
+            m_pending.erase(it);
+            ++m_stats.cancelled;
+            break;
+        }
+    }
 }
 
 void AISystem::addObstacle(World& world, EntityId entity)
@@ -157,7 +165,7 @@ bool AISystem::setGoal(World& world, EntityId entity, glm::ivec2 goal)
     if (agent.goal != goal)
     {
         agent.goal = goal;
-        request(entity, agent, true);
+        request(entity, agent, RequestPriority::Goal, true);
     }
     return true;
 }
@@ -186,6 +194,8 @@ void AISystem::setBudgetEnabled(bool enabled)
 void AISystem::resetMeasurements()
 {
     m_stats.results.fill(0);
+    m_stats.searchesByPriority.fill(0);
+    m_stats.cancelled = m_stats.staleSkipped = 0;
     m_stats.firstProcessed = m_stats.firstQueued = 0;
     m_stats.firstSearchMs = m_stats.peakMs = 0.0f;
 }
@@ -216,14 +226,39 @@ const char* AISystem::resultName(PathResult result)
     }
 }
 
-void AISystem::request(EntityId entity, AIAgent::Navigation& agent, bool keepCurrentLeg)
+const char* AISystem::priorityName(RequestPriority priority)
 {
+    switch (priority)
+    {
+    case RequestPriority::Blocked: return "blocked route";
+    case RequestPriority::Goal: return "goal change";
+    case RequestPriority::Normal: return "normal";
+    default: return "unknown priority";
+    }
+}
+
+void AISystem::request(EntityId entity, AIAgent::Navigation& agent, RequestPriority priority, bool keepCurrentLeg)
+{
+    // Every new request supersedes the previous one: bump the version so that
+    // any older queue entry becomes stale, then remove that entry eagerly —
+    // stale requests must not consume the per-frame search budget.
+    ++agent.requestVersion;
+    for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
+    {
+        if (it->entity == entity)
+        {
+            m_pending.erase(it);
+            ++m_stats.cancelled;
+            break;
+        }
+    }
+
     if (!keepCurrentLeg)
         agent.path.clear();
     else if (agent.path.size() > 1)
         agent.path.resize(1);
-    if (m_queued.insert(entity).second)
-        m_pending.push_back(entity);
+
+    m_pending.push_back({entity, agent.requestVersion, priority, m_sequence++});
     agent.lastResult.reset();
     agent.state = State::Waiting;
 }
@@ -296,16 +331,18 @@ bool AISystem::perceive(World& world, std::vector<EntityId>& agents)
         if (locate(transform->position))
             position.emplace(transform->position.x, transform->position.z);
         if (agent.goal && agent.lastPosition != position)
-            request(entity, agent);
+            request(entity, agent, RequestPriority::Normal);
         agent.lastPosition = position;
     }
-    // ECS destruction may remove a queued component between updates.
-    const auto isStale = [&](EntityId entity)
+    // ECS destruction may remove a queued component between updates: drop the
+    // entry, it is stale. A version mismatch is handled at processing time.
+    const auto isStale = [&](const Request& queued)
     {
-        const auto* component = components.getComponent(entity);
-        if (component && component->navigation().state == State::Waiting)
+        const auto* component = components.getComponent(queued.entity);
+        if (component && component->navigation().state == State::Waiting
+            && component->navigation().requestVersion == queued.version)
             return false;
-        m_queued.erase(entity);
+        ++m_stats.cancelled;
         return true;
     };
     m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(), isStale), m_pending.end());
@@ -362,12 +399,13 @@ bool AISystem::perceive(World& world, std::vector<EntityId>& agents)
             else if (agent.state == State::Failed)
             {
                 if (opened && startFree && contains(*agent.goal) && !isBlocked(*agent.goal))
-                    request(entity, agent);
+                    request(entity, agent, RequestPriority::Normal);
             }
             else if (!startFree || std::any_of(agent.path.begin(), agent.path.end(), isBlocked))
             {
                 const bool keepCurrentLeg = startFree && !agent.path.empty() && !isBlocked(agent.path.front());
-                request(entity, agent, keepCurrentLeg);
+                // The agent is stuck on its route: process it ahead of routine work.
+                request(entity, agent, RequestPriority::Blocked, keepCurrentLeg);
             }
         }
     }
@@ -441,25 +479,52 @@ void AISystem::decide(World& world)
 {
     const auto start = Clock::now();
     const size_t queued = m_pending.size();
-    const size_t count = m_stats.budgetEnabled ? std::min(queued, m_stats.pathsPerFrame) : queued;
-    for (size_t i = 0; i < count; ++i)
+    const size_t budget = m_stats.budgetEnabled ? m_stats.pathsPerFrame : m_pending.size();
+    size_t processed = 0;
+    while (processed < budget && !m_pending.empty())
     {
-        const EntityId entity = m_pending.front();
-        m_pending.pop_front();
-        m_queued.erase(entity);
-        auto& agent = world.getComponent<AIAgent>(entity)->m_navigation;
-        auto cell = locate(world.getComponent<Transform>(entity)->position);
+        // Highest priority first (Blocked < Goal < Normal); equal priorities
+        // keep enqueue order, so the drain stays deterministic.
+        size_t best = 0;
+        for (size_t i = 1; i < m_pending.size(); ++i)
+        {
+            if (m_pending[i].priority < m_pending[best].priority ||
+                (m_pending[i].priority == m_pending[best].priority
+                    && m_pending[i].sequence < m_pending[best].sequence))
+                best = i;
+        }
+        const Request queued = m_pending[best];
+        m_pending.erase(m_pending.begin() + best);
+
+        auto* component = world.getComponent<AIAgent>(queued.entity);
+        // Lazy cancellation: an entry superseded between enqueue and processing
+        // must not consume the search budget.
+        if (!component)
+        {
+            ++m_stats.staleSkipped;
+            continue;
+        }
+        auto& agent = component->m_navigation;
+        if (!agent.goal || agent.state != State::Waiting || agent.requestVersion != queued.version)
+        {
+            ++m_stats.staleSkipped;
+            continue;
+        }
+
+        ++processed;
+        auto cell = locate(world.getComponent<Transform>(queued.entity)->position);
         if (cell && !agent.path.empty())
             cell = agent.path.front();
         agent.path.clear();
         const auto result = cell ? search(*cell, *agent.goal, agent.path) : PathResult::InvalidStart;
         agent.lastResult = result;
         ++m_stats.results[static_cast<size_t>(result)];
+        ++m_stats.searchesByPriority[static_cast<size_t>(queued.priority)];
         agent.state = result == PathResult::Found ? State::Moving : State::Failed;
     }
-    if (count && !m_stats.firstProcessed)
+    if (processed && !m_stats.firstProcessed)
     {
-        m_stats.firstProcessed = count;
+        m_stats.firstProcessed = processed;
         m_stats.firstQueued = queued;
         m_stats.firstSearchMs = millisecondsSince(start);
     }
