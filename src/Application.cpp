@@ -10,7 +10,7 @@
 #include "tracy/Tracy.hpp"
 
 Application::Application()
-{
+{ 
     JobSystem::init(8);
 }
 

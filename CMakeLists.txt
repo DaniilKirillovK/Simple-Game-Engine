@@ -123,6 +123,10 @@ add_custom_command(TARGET GameEngine POST_BUILD
         $<TARGET_FILE_DIR:GameEngine>)
 
 enable_testing()
+
+add_executable(ai_lod_test tests/ai/DistanceLod.cpp src/Systems/AISystem.cpp src/Logger.cpp)
+target_include_directories(ai_lod_test PRIVATE src external/tracy "${GLM_DIR}")
+add_test(NAME ai_distance_lod COMMAND ai_lod_test)
 add_test(NAME render_test_d3d12 COMMAND GameEngine --render-test d3d12 --golden "${CMAKE_SOURCE_DIR}/tests/render/golden")
 add_test(NAME render_test_vulkan COMMAND GameEngine --render-test vulkan --golden "${CMAKE_SOURCE_DIR}/tests/render/golden")
 set_tests_properties(render_test_d3d12 render_test_vulkan PROPERTIES

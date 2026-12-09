@@ -1710,6 +1710,39 @@ void NvrhiRenderAdapter::renderStatistics()
     ImGui::Text("Scene resolution: %.0f x %.0f", m_sceneImageSize.x, m_sceneImageSize.y);
     ImGui::Text("Frame Time: %.2f ms", deltaTime * 1000.0f);
 
+    if (auto* ai = m_world->getSystem<AISystem>(); ai && ImGui::CollapsingHeader("AI LOD"))
+    {
+        auto settings = ai->lodSettings();
+        bool changed = ImGui::Checkbox("Distance-based AI updates", &settings.enabled);
+        ImGui::BeginDisabled(!settings.enabled);
+        ImGui::TextDisabled("Ground distance (XZ) from the active camera");
+        if (ImGui::DragFloat("Near radius", &settings.nearRadius, 0.1f, 0.1f, 4095.9f, "%.1f", ImGuiSliderFlags_AlwaysClamp))
+        {
+            settings.nearRadius = std::min(settings.nearRadius, settings.mediumRadius - 0.1f);
+            changed = true;
+        }
+        if (ImGui::DragFloat("Medium radius", &settings.mediumRadius, 0.1f, 0.2f, 4096.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp))
+        {
+            settings.mediumRadius = std::max(settings.mediumRadius, settings.nearRadius + 0.1f);
+            changed = true;
+        }
+        ImGui::TextDisabled("Near agents update every frame");
+        changed |= ImGui::SliderFloat("Medium update rate", &settings.mediumHz,
+            settings.farHz, 120.0f, "%.1f Hz", ImGuiSliderFlags_AlwaysClamp);
+        changed |= ImGui::SliderFloat("Far update rate", &settings.farHz,
+            1.0f, settings.mediumHz, "%.1f Hz", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        // Применяем настройки сразу ко всем агентам, в том числе во время Play.
+        if (changed)
+            ai->setLodSettings(settings);
+
+        const auto& stats = ai->stats();
+        ImGui::Text("Agents: near %u | medium %u | far %u",
+            stats.lodAgents[0], stats.lodAgents[1], stats.lodAgents[2]);
+        ImGui::Text("Agent ticks this frame: %zu / %zu", stats.agentTicks, stats.agents);
+        ImGui::Text("AI update: %.3f ms", stats.updateMs);
+    }
+
 #ifdef NDEBUG
     ImGui::Text("Build: Release");
 #else

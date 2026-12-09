@@ -16,12 +16,25 @@ class AISystem final : public ISystem
 public:
     using State = AIAgent::State;
     using PathResult = AIAgent::PathResult;
+    using LodLevel = AIAgent::LodLevel;
+
+    // Общие радиусы и частоты для всех агентов мира сохраняются между запусками Play.
+    struct LodSettings
+    {
+        bool enabled = true;
+        float nearRadius = 18.0f;
+        float mediumRadius = 23.0f;
+        float mediumHz = 15.0f;
+        float farHz = 5.0f;
+    };
 
     struct Stats
     {
         std::array<unsigned, static_cast<size_t>(State::Count)> states{};
         std::array<unsigned, static_cast<size_t>(PathResult::Count)> results{};
         size_t agents = 0;
+        std::array<unsigned, static_cast<size_t>(LodLevel::Count)> lodAgents{};
+        size_t agentTicks = 0;
         size_t pending = 0;
         size_t firstProcessed = 0;
         size_t firstQueued = 0;
@@ -46,6 +59,8 @@ public:
     bool setGoal(World& world, EntityId entity, glm::ivec2 goal);
     void clearGoal(World& world, EntityId entity);
     void setBudgetEnabled(bool enabled);
+    const LodSettings& lodSettings() const { return m_lodSettings; }
+    void setLodSettings(const LodSettings& settings);
     void resetMeasurements();
     const Stats& stats() const { return m_stats; }
     std::optional<State> agentState(World& world, EntityId entity) const;
@@ -53,9 +68,17 @@ public:
     static const char* resultName(PathResult result);
 
 private:
-    bool perceive(World& world, std::vector<EntityId>& agents);
+    // Передаём компоненты из perceive в act, чтобы не искать их повторно в этом кадре.
+    struct FrameAgent
+    {
+        EntityId entity;
+        AIAgent& component;
+        Transform& transform;
+        bool tickDue;
+    };
+    bool perceive(World& world, std::vector<FrameAgent>& agents, float deltaTime);
     void decide(World& world);
-    void act(World& world, const std::vector<EntityId>& agents, float deltaTime);
+    void act(const std::vector<FrameAgent>& agents, float deltaTime);
     void cancelRequest(EntityId entity);
     void request(EntityId entity, AIAgent::Navigation& agent, bool keepCurrentLeg = false);
     PathResult search(glm::ivec2 start, glm::ivec2 goal, std::deque<glm::ivec2>& path) const;
@@ -66,6 +89,8 @@ private:
     std::optional<glm::ivec2> locate(glm::vec3 position) const;
 
     bool m_enabled = false;
+    LodSettings m_lodSettings;
+    double m_lodTime = 0.0;
     glm::ivec2 m_minimum{-15, -11};
     glm::ivec2 m_maximum{15, 11};
     float m_clearance = 0.28f;
