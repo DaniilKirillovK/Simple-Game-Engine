@@ -50,13 +50,13 @@ bool SceneSerializer::loadScene(IRenderAdapter& renderAdapter, World& world, con
             return false;
         }
 
-        world.clear();
-
         nlohmann::json j;
         file >> j;
         file.close();
 
-        deserializeWorld(renderAdapter, world, j);
+        World loadedWorld;
+        deserializeWorld(renderAdapter, loadedWorld, j);
+        world.replaceEntities(std::move(loadedWorld));
         LOG_INFO("Scene loaded from: " + filepath);
         return true;
     }
@@ -148,7 +148,7 @@ void SceneSerializer::deserializeWorld(IRenderAdapter& renderAdapter, World& wor
 {
     ZoneScopedN("SceneSerializer::deserializeWorld");
 
-    const auto& entitiesArray = j["entities"];
+    const auto& entitiesArray = j.at("entities").get_ref<const nlohmann::json::array_t&>();
 
     // Pass 1: allocate new ids, so entity references (hierarchy, script fields) can be remapped
     std::vector<std::pair<EntityId, const nlohmann::json*>> entitiesData;
@@ -159,7 +159,7 @@ void SceneSerializer::deserializeWorld(IRenderAdapter& renderAdapter, World& wor
 
     for (const auto& entityJson : entitiesArray)
     {
-        EntityId oldId = entityJson["id"].get<EntityId>();
+        EntityId oldId = entityJson.at("id").get<EntityId>();
         EntityId newId = world.createEntity();
         idMap[oldId] = newId;
         entitiesData.emplace_back(newId, &entityJson);

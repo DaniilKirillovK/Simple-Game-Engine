@@ -1,10 +1,14 @@
 #include "Utils/Assets/AssetsUtils.h"
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 
 void AssetsUtils::scanAssetsDirectory(const std::string& directory, std::string& currentDirectory, std::vector<AssetInfo>& currentDirectoryContent)
 {
     currentDirectoryContent.clear();
+    const std::string normalizedDirectory = std::filesystem::path(directory).lexically_normal().generic_string();
+    const bool isSceneDirectory = normalizedDirectory == "assets/scenes"
+        || normalizedDirectory.rfind("assets/scenes/", 0) == 0;
 
     try
     {
@@ -24,7 +28,7 @@ void AssetsUtils::scanAssetsDirectory(const std::string& directory, std::string&
             info.name = entry.path().filename().string();
             info.path = entry.path().string();
 
-            if (entry.is_directory() && info.path != "assets\\common")
+            if (entry.is_directory() && entry.path().generic_string() != "assets/common")
             {
                 info.isDirectory = true;
                 info.extension = "";
@@ -40,7 +44,15 @@ void AssetsUtils::scanAssetsDirectory(const std::string& directory, std::string&
                     info.extension != ".jpg" &&
                     info.extension != ".jpeg")
                 {
-                    continue;
+                    if (!isSceneDirectory || !entry.is_regular_file())
+                        continue;
+
+                    std::string sceneName = info.name;
+                    std::transform(sceneName.begin(), sceneName.end(), sceneName.begin(),
+                        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                    if (std::filesystem::path(sceneName).extension() != ".json" || sceneName == "temp_save.json")
+                        continue;
+                    info.extension = ".json";
                 }
             }
 

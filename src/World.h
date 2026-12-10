@@ -36,6 +36,7 @@ public:
 	void update(float deltaTime);
 
 	void clear();
+	void replaceEntities(World&& source);
 
 	const std::unordered_set<EntityId>& getEntities() const
 	{
@@ -144,5 +145,13 @@ inline void World::clear()
 	componentPools.clear();
 	entities.clear();
 	nextEntityId = 1;
+	m_currentDeltaTime = 0.0f;
+}
+
+inline void World::replaceEntities(World&& source)
+{
+	entities.swap(source.entities);
+	componentPools.swap(source.componentPools);
+	nextEntityId = source.nextEntityId;
 	m_currentDeltaTime = 0.0f;
 }

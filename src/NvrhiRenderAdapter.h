@@ -285,6 +285,7 @@ private:
     std::string m_currentAssetPath = "";
     ImTextureID m_folderIcon = nullptr;
     ImTextureID m_modelIcon = nullptr;
+    ImTextureID m_sceneIcon = nullptr;
     std::shared_ptr<Mesh> m_selectedMesh;
     Texture* m_selectedTexture = nullptr;
 

@@ -613,9 +613,13 @@ bool NvrhiRenderAdapter::loadScene(const std::string& path)
         return false;
     }
 
-    m_currentScenePath = path;
-    m_selectedEntity = INVALID_ENTITY;
     const bool loaded = SceneSerializer::loadScene(*this, *m_world, path);
+    if (loaded)
+    {
+        m_currentScenePath = path;
+        m_selectedEntity = INVALID_ENTITY;
+        m_pendingDeleteEntity = INVALID_ENTITY;
+    }
     LOG_INFO(std::string("loadScene: ") + (loaded ? "ok " : "failed ") + path);
     return loaded;
 }
@@ -624,11 +628,14 @@ void NvrhiRenderAdapter::loadAssetIcons()
 {
     auto folderIconResource = RESOURCE_MANAGER.load<Texture>("assets\\common\\icon_folder.png");
     auto modelIconResource = RESOURCE_MANAGER.load<Texture>("assets\\common\\icon_model.png");
+    auto sceneIconResource = RESOURCE_MANAGER.load<Texture>("assets\\common\\icon_scene.png");
 
     if (folderIconResource && folderIconResource->get())
         m_folderIcon = (ImTextureID)(intptr_t)folderIconResource->get()->m_handle;
     if (modelIconResource && modelIconResource->get())
         m_modelIcon = (ImTextureID)(intptr_t)modelIconResource->get()->m_handle;
+    if (sceneIconResource && sceneIconResource->get())
+        m_sceneIcon = (ImTextureID)(intptr_t)sceneIconResource->get()->m_handle;
 }
 
 void NvrhiRenderAdapter::toggleScriptConsoleFocus()
@@ -2279,7 +2286,11 @@ void NvrhiRenderAdapter::renderAssetBrowser()
 
     if (!m_showAssetBrowser) return;
 
-    ImGui::Begin("Asset Browser");
+    if (!ImGui::Begin("Asset Browser"))
+    {
+        ImGui::End();
+        return;
+    }
 
     if (ImGui::ArrowButton("##up", ImGuiDir_Up))
     {
@@ -2293,11 +2304,16 @@ void NvrhiRenderAdapter::renderAssetBrowser()
     }
 
     ImGui::SameLine();
+    if (ImGui::Button("Scenes"))
+    {
+        AssetsUtils::scanAssetsDirectory("assets/scenes", m_currentDirectory, m_currentDirectoryContent);
+    }
+
+    ImGui::SameLine();
     ImGui::Text("Path: %s", m_currentDirectory.c_str());
 
     ImGui::Separator();
 
-    std::string pathToShow = m_currentDirectory;
     size_t pos = 0;
     std::string accumulated = "";
 
@@ -2339,8 +2355,12 @@ void NvrhiRenderAdapter::renderAssetBrowser()
     ImGui::Columns(columns, nullptr, false);
 
 
-    for (const auto asset : m_currentDirectoryContent)
+    const bool canOpenScene = !m_isPlaying && m_world;
+    std::string sceneToOpen;
+    std::string directoryToEnter;
+    for (const auto& asset : m_currentDirectoryContent)
     {
+        const bool isScene = asset.extension == ".json";
         ImGui::BeginGroup();
 
         if (asset.isDirectory)
@@ -2356,15 +2376,21 @@ void NvrhiRenderAdapter::renderAssetBrowser()
 
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
             {
-                if (asset.name == "..")
-                {
-                    assetBrowserNavigateUp();
-                }
-                else
-                {
-                    std::string pathToEnter = asset.path;
-                    AssetsUtils::scanAssetsDirectory(pathToEnter, m_currentDirectory, m_currentDirectoryContent);
-                }
+                directoryToEnter = std::filesystem::path(asset.path).generic_string();
+            }
+        }
+        else if (isScene)
+        {
+            if (m_sceneIcon)
+                ImGui::Image(m_sceneIcon, ImVec2(80, 80));
+            else
+                ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "[SCENE]");
+
+            if (ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("%s", asset.path.c_str());
+                if (canOpenScene && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    sceneToOpen = asset.path;
             }
         }
         else if (asset.extension == ".png" || asset.extension == ".jpg" || asset.extension == ".jpeg")
@@ -2402,7 +2428,18 @@ void NvrhiRenderAdapter::renderAssetBrowser()
         }
         ImGui::TextWrapped("%s", displayName.c_str());
 
-        if (!asset.isDirectory)
+        if (isScene)
+        {
+            ImGui::PushID(asset.path.c_str());
+            ImGui::BeginDisabled(!canOpenScene);
+            if (ImGui::Button("Open"))
+                sceneToOpen = asset.path;
+            ImGui::EndDisabled();
+            if (m_isPlaying && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Stop Play mode to open a scene");
+            ImGui::PopID();
+        }
+        else if (!asset.isDirectory)
         {
             std::string buttonLabel = "Use##" + asset.path;
             if (ImGui::Button(buttonLabel.c_str()))
@@ -2439,6 +2476,8 @@ void NvrhiRenderAdapter::renderAssetBrowser()
     }
 
     ImGui::Columns(1);
+    if (!directoryToEnter.empty())
+        AssetsUtils::scanAssetsDirectory(directoryToEnter, m_currentDirectory, m_currentDirectoryContent);
 
     ImGui::Separator();
     ImGui::Text("Selected Asset:");
@@ -2503,6 +2542,9 @@ void NvrhiRenderAdapter::renderAssetBrowser()
     }
 
     ImGui::End();
+
+    if (!sceneToOpen.empty())
+        loadScene(sceneToOpen);
 }
 
 void NvrhiRenderAdapter::SizeCallback(ImGuiSizeCallbackData* data)
@@ -2661,7 +2703,7 @@ void NvrhiRenderAdapter::assetBrowserNavigateUp()
     if (m_currentDirectory != "assets" && m_currentDirectory != ".")
     {
         std::filesystem::path parent = std::filesystem::path(m_currentDirectory).parent_path();
-        AssetsUtils::scanAssetsDirectory(parent.string(), m_currentDirectory, m_currentDirectoryContent);
+        AssetsUtils::scanAssetsDirectory(parent.generic_string(), m_currentDirectory, m_currentDirectoryContent);
     }
 }
 
