@@ -4,6 +4,7 @@
 #include "Components/Camera.h"
 #include "Components/Hierarchy.h"
 #include "Components/Transform.h"
+#include "IRenderAdapter.h"
 #include "Logger.h"
 #include "World.h"
 #include "tracy/Tracy.hpp"
@@ -90,6 +91,25 @@ AISystem::LodLevel distanceLod(float distanceSquared, const AISystem::LodSetting
         return Level::Medium;
     return Level::Far;
 }
+
+glm::vec4 stateColor(AIAgent::State state)
+{
+    using State = AIAgent::State;
+    switch (state)
+    {
+    case State::Hold: return glm::vec4(0.55f, 0.55f, 0.55f, 1.0f);
+    case State::Waiting: return glm::vec4(1.0f, 0.85f, 0.15f, 1.0f);
+    case State::Moving: return glm::vec4(0.25f, 0.9f, 0.4f, 1.0f);
+    case State::Arrived: return glm::vec4(0.3f, 0.6f, 1.0f, 1.0f);
+    case State::Failed: return glm::vec4(1.0f, 0.25f, 0.25f, 1.0f);
+    default: return glm::vec4(0.8f, 0.2f, 0.8f, 1.0f);
+    }
+}
+}
+
+AISystem::AISystem(IRenderAdapter* renderer)
+    : m_renderer(renderer)
+{
 }
 
 void AISystem::setEnabled(bool enabled)
@@ -104,7 +124,7 @@ void AISystem::stop(World& world)
         agent.m_navigation = {};
     m_obstacles.clear();
     m_pending.clear();
-    m_queued.clear();
+    m_sequence = 0;
     m_invalidObstacle = INVALID_ENTITY;
     m_lodTime = 0.0;
     m_stats = {};
@@ -147,8 +167,16 @@ void AISystem::removeAgent(World& world, EntityId entity)
 
 void AISystem::cancelRequest(EntityId entity)
 {
-    if (m_queued.erase(entity))
-        m_pending.erase(std::remove(m_pending.begin(), m_pending.end(), entity), m_pending.end());
+    // The queued search no longer matches the agent's state: it is stale.
+    for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
+    {
+        if (it->entity == entity)
+        {
+            m_pending.erase(it);
+            ++m_stats.cancelled;
+            break;
+        }
+    }
 }
 
 void AISystem::addObstacle(World& world, EntityId entity)
@@ -191,7 +219,7 @@ bool AISystem::setGoal(World& world, EntityId entity, glm::ivec2 goal)
     if (agent.goal != goal)
     {
         agent.goal = goal;
-        request(entity, agent, true);
+        request(entity, agent, RequestPriority::Goal, true);
     }
     return true;
 }
@@ -231,6 +259,8 @@ void AISystem::setLodSettings(const LodSettings& settings)
 void AISystem::resetMeasurements()
 {
     m_stats.results.fill(0);
+    m_stats.searchesByPriority.fill(0);
+    m_stats.cancelled = m_stats.staleSkipped = 0;
     m_stats.firstProcessed = m_stats.firstQueued = 0;
     m_stats.firstSearchMs = m_stats.peakMs = 0.0f;
 }
@@ -261,14 +291,39 @@ const char* AISystem::resultName(PathResult result)
     }
 }
 
-void AISystem::request(EntityId entity, AIAgent::Navigation& agent, bool keepCurrentLeg)
+const char* AISystem::priorityName(RequestPriority priority)
 {
+    switch (priority)
+    {
+    case RequestPriority::Blocked: return "blocked route";
+    case RequestPriority::Goal: return "goal change";
+    case RequestPriority::Normal: return "normal";
+    default: return "unknown priority";
+    }
+}
+
+void AISystem::request(EntityId entity, AIAgent::Navigation& agent, RequestPriority priority, bool keepCurrentLeg)
+{
+    // Every new request supersedes the previous one: bump the version so that
+    // any older queue entry becomes stale, then remove that entry eagerly —
+    // stale requests must not consume the per-frame search budget.
+    ++agent.requestVersion;
+    for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
+    {
+        if (it->entity == entity)
+        {
+            m_pending.erase(it);
+            ++m_stats.cancelled;
+            break;
+        }
+    }
+
     if (!keepCurrentLeg)
         agent.path.clear();
     else if (agent.path.size() > 1)
         agent.path.resize(1);
-    if (m_queued.insert(entity).second)
-        m_pending.push_back(entity);
+
+    m_pending.push_back({entity, agent.requestVersion, priority, m_sequence++});
     agent.lastResult.reset();
     agent.state = State::Waiting;
     // Сбрасываем остаток времени старого маршрута при запросе нового.
@@ -365,16 +420,18 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
         if (locate(transform->position))
             position.emplace(transform->position.x, transform->position.z);
         if (agent.goal && agent.lastPosition != position)
-            request(entity, agent);
+            request(entity, agent, RequestPriority::Normal);
         agent.lastPosition = position;
     }
-    // ECS destruction may remove a queued component between updates.
-    const auto isStale = [&](EntityId entity)
+    // ECS destruction may remove a queued component between updates: drop the
+    // entry, it is stale. A version mismatch is handled at processing time.
+    const auto isStale = [&](const Request& queued)
     {
-        const auto* component = components.getComponent(entity);
-        if (component && component->navigation().state == State::Waiting)
+        const auto* component = components.getComponent(queued.entity);
+        if (component && component->navigation().state == State::Waiting
+            && component->navigation().requestVersion == queued.version)
             return false;
-        m_queued.erase(entity);
+        ++m_stats.cancelled;
         return true;
     };
     m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(), isStale), m_pending.end());
@@ -433,12 +490,13 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
             else if (agent.state == State::Failed)
             {
                 if (opened && startFree && contains(*agent.goal) && !isBlocked(*agent.goal))
-                    request(entity, agent);
+                    request(entity, agent, RequestPriority::Normal);
             }
             else if (!startFree || std::any_of(agent.path.begin(), agent.path.end(), isBlocked))
             {
                 const bool keepCurrentLeg = startFree && !agent.path.empty() && !isBlocked(agent.path.front());
-                request(entity, agent, keepCurrentLeg);
+                // The agent is stuck on its route: process it ahead of routine work.
+                request(entity, agent, RequestPriority::Blocked, keepCurrentLeg);
             }
         }
     }
@@ -512,28 +570,55 @@ void AISystem::decide(World& world)
 {
     const auto start = Clock::now();
     const size_t queued = m_pending.size();
-    const size_t count = m_stats.budgetEnabled ? std::min(queued, m_stats.pathsPerFrame) : queued;
-    for (size_t i = 0; i < count; ++i)
+    const size_t budget = m_stats.budgetEnabled ? m_stats.pathsPerFrame : m_pending.size();
+    size_t processed = 0;
+    while (processed < budget && !m_pending.empty())
     {
-        const EntityId entity = m_pending.front();
-        m_pending.pop_front();
-        m_queued.erase(entity);
-        auto& agent = world.getComponent<AIAgent>(entity)->m_navigation;
-        auto cell = locate(world.getComponent<Transform>(entity)->position);
+        // Highest priority first (Blocked < Goal < Normal); equal priorities
+        // keep enqueue order, so the drain stays deterministic.
+        size_t best = 0;
+        for (size_t i = 1; i < m_pending.size(); ++i)
+        {
+            if (m_pending[i].priority < m_pending[best].priority ||
+                (m_pending[i].priority == m_pending[best].priority
+                    && m_pending[i].sequence < m_pending[best].sequence))
+                best = i;
+        }
+        const Request queued = m_pending[best];
+        m_pending.erase(m_pending.begin() + best);
+
+        auto* component = world.getComponent<AIAgent>(queued.entity);
+        // Lazy cancellation: an entry superseded between enqueue and processing
+        // must not consume the search budget.
+        if (!component)
+        {
+            ++m_stats.staleSkipped;
+            continue;
+        }
+        auto& agent = component->m_navigation;
+        if (!agent.goal || agent.state != State::Waiting || agent.requestVersion != queued.version)
+        {
+            ++m_stats.staleSkipped;
+            continue;
+        }
+
+        ++processed;
+        auto cell = locate(world.getComponent<Transform>(queued.entity)->position);
         if (cell && !agent.path.empty())
             cell = agent.path.front();
         agent.path.clear();
         const auto result = cell ? search(*cell, *agent.goal, agent.path) : PathResult::InvalidStart;
         agent.lastResult = result;
         ++m_stats.results[static_cast<size_t>(result)];
+        ++m_stats.searchesByPriority[static_cast<size_t>(queued.priority)];
         agent.state = result == PathResult::Found ? State::Moving : State::Failed;
         // Начинаем шаг по новому пути в этом кадре, исключая время ожидания в очереди.
         agent.pendingMovementSeconds = 0.0f;
         agent.wake = true;
     }
-    if (count && !m_stats.firstProcessed)
+    if (processed && !m_stats.firstProcessed)
     {
-        m_stats.firstProcessed = count;
+        m_stats.firstProcessed = processed;
         m_stats.firstQueued = queued;
         m_stats.firstSearchMs = millisecondsSince(start);
     }
@@ -617,4 +702,113 @@ void AISystem::update(World& world, float deltaTime)
     m_stats.pending = m_pending.size();
     m_stats.updateMs = millisecondsSince(start);
     m_stats.peakMs = std::max(m_stats.peakMs, m_stats.updateMs);
+}
+
+void AISystem::debugDraw(World& world)
+{
+    if (!m_enabled || !m_renderer)
+        return;
+
+    m_renderer->beginDebugDraw();
+
+    const auto drawCell = [this](glm::ivec2 cell, float lowY, float highY, const glm::vec4& color)
+    {
+        m_renderer->drawDebugAABB(
+            glm::vec3(cell.x - 0.5f, lowY, cell.y - 0.5f),
+            glm::vec3(cell.x + 0.5f, highY, cell.y + 0.5f),
+            color);
+    };
+
+    // Layer 1: navigation grid — arena bounds and blocked cells.
+    if (m_debugLayers.navGrid)
+    {
+        m_renderer->drawDebugAABB(
+            glm::vec3(m_minimum.x - 0.5f, 0.01f, m_minimum.y - 0.5f),
+            glm::vec3(m_maximum.x + 0.5f, 0.01f, m_maximum.y + 0.5f),
+            glm::vec4(0.45f, 0.45f, 0.55f, 1.0f));
+        for (int cellIndex = 0; cellIndex < static_cast<int>(m_blocked.size()); ++cellIndex)
+        {
+            if (m_blocked[cellIndex])
+                drawCell(cellAt(cellIndex), 0.01f, 0.06f, glm::vec4(1.0f, 0.55f, 0.1f, 0.85f));
+        }
+    }
+
+    // Layer 2: perception — what each obstacle contributes to the grid
+    // (rasterization includes the clearance padding) and every agent's start cell.
+    if (m_debugLayers.perception)
+    {
+        std::vector<bool> footprint(index(m_maximum) + 1);
+        for (const EntityId obstacle : m_obstacles)
+        {
+            const auto* transform = rootTransform(world, obstacle);
+            if (!transform)
+                continue;
+            std::fill(footprint.begin(), footprint.end(), false);
+            try
+            {
+                rasterize(*transform, transform->position, footprint);
+            }
+            catch (const std::invalid_argument&)
+            {
+                continue;
+            }
+            for (int cellIndex = 0; cellIndex < static_cast<int>(footprint.size()); ++cellIndex)
+            {
+                if (footprint[cellIndex])
+                    drawCell(cellAt(cellIndex), 0.07f, 0.12f, glm::vec4(0.9f, 0.25f, 0.25f, 0.55f));
+            }
+        }
+
+        auto& components = world.getComponentPool<AIAgent>();
+        for (size_t i = 0; i < components.size(); ++i)
+        {
+            const auto* transform = rootTransform(world, components.entities()[i]);
+            if (!transform)
+                continue;
+            if (const auto cell = locate(transform->position))
+                drawCell(*cell, 0.13f, 0.18f, glm::vec4(0.2f, 0.85f, 1.0f, 0.7f));
+        }
+    }
+
+    auto& components = world.getComponentPool<AIAgent>();
+    const size_t agentCount = components.size();
+    for (size_t i = 0; i < agentCount; ++i)
+    {
+        const EntityId entity = components.entities()[i];
+        const auto* transform = rootTransform(world, entity);
+        if (!transform)
+            continue;
+        const auto& agent = components.components()[i].navigation();
+
+        // Layer 3: state marker above the agent and its goal cell.
+        if (m_debugLayers.states)
+        {
+            m_renderer->drawDebugSphere(
+                glm::vec3(transform->position.x, 0.85f, transform->position.z),
+                0.14f, stateColor(agent.state));
+            if (agent.goal)
+                drawCell(*agent.goal, 0.19f, 0.24f, glm::vec4(0.2f, 0.95f, 0.4f, 0.9f));
+        }
+
+        // Layer 4: remaining route as a polyline from the current position.
+        if (m_debugLayers.paths && !agent.path.empty())
+        {
+            constexpr float pathY = 0.26f;
+            glm::vec3 previous(transform->position.x, pathY, transform->position.z);
+            const glm::vec4 color(0.5f, 0.85f, 1.0f, 0.9f);
+            for (const glm::ivec2 waypoint : agent.path)
+            {
+                const glm::vec3 point(waypoint.x, pathY, waypoint.y);
+                m_renderer->drawDebugLine(previous, point, color);
+                previous = point;
+            }
+            if (agent.goal)
+            {
+                const glm::vec3 goal(agent.goal->x, pathY, agent.goal->y);
+                m_renderer->drawDebugLine(previous, goal, color);
+            }
+        }
+    }
+
+    m_renderer->endDebugDraw();
 }

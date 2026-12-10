@@ -4,6 +4,7 @@
 
 #include <glm/glm.hpp>
 #include <cmath>
+#include <cstdint>
 #include <deque>
 #include <optional>
 
@@ -53,6 +54,9 @@ public:
         float pendingMovementSeconds = 0.0f;
         // Разрешает шаг вне расписания LOD при изменении маршрута.
         bool wake = true;
+        // Monotonic version of the newest navigation request: queue entries
+        // carrying an older version are stale and get cancelled.
+        uint64_t requestVersion = 0;
     };
 
     AIAgent() = default;

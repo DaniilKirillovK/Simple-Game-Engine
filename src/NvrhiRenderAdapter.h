@@ -140,6 +140,7 @@ private:
     void renderSceneHierarchy();
     void renderInspector();
     void renderStatistics();
+    void renderAiDebug();
     void renderTransformEditor(Transform& transform);
     void renderToolbar(ImVec2 position, ImVec2 size);
     static constexpr float TOOLBAR_OFFSET = 20.0f;
@@ -257,6 +258,7 @@ private:
 
     // Debug
     bool m_showDebugColliders = true;
+    bool m_showAiDebug = false;
     std::vector<DebugVertex> m_debugVertices;
 
     // Log
