@@ -12,6 +12,7 @@ class AISystem;
 
 class AIAgent : public Component
 {
+
 public:
     enum class Behaviour 
     { 
@@ -39,6 +40,8 @@ public:
         Count 
     };
 
+    enum class LodLevel { Near, Medium, Far, Count };
+
     struct Navigation
     {
         State state = State::Hold;
@@ -46,6 +49,11 @@ public:
         std::deque<glm::ivec2> path;
         std::optional<PathResult> lastResult;
         std::optional<glm::vec2> lastPosition;
+        LodLevel lod = LodLevel::Near;
+        // Копим время между тиками, чтобы дальний агент сохранял скорость движения.
+        float pendingMovementSeconds = 0.0f;
+        // Разрешает шаг вне расписания LOD при изменении маршрута.
+        bool wake = true;
         // Monotonic version of the newest navigation request: queue entries
         // carrying an older version are stale and get cancelled.
         uint64_t requestVersion = 0;

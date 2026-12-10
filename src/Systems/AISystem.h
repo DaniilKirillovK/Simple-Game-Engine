@@ -18,6 +18,17 @@ class AISystem final : public ISystem
 public:
     using State = AIAgent::State;
     using PathResult = AIAgent::PathResult;
+    using LodLevel = AIAgent::LodLevel;
+
+    // Общие радиусы и частоты для всех агентов мира сохраняются между запусками Play.
+    struct LodSettings
+    {
+        bool enabled = true;
+        float nearRadius = 18.0f;
+        float mediumRadius = 23.0f;
+        float mediumHz = 15.0f;
+        float farHz = 5.0f;
+    };
 
     // Processing order for queued navigation requests. Lower value = earlier.
     enum class RequestPriority : uint8_t
@@ -45,6 +56,8 @@ public:
         std::array<unsigned, static_cast<size_t>(PathResult::Count)> results{};
         std::array<unsigned, static_cast<size_t>(RequestPriority::Count)> searchesByPriority{};
         size_t agents = 0;
+        std::array<unsigned, static_cast<size_t>(LodLevel::Count)> lodAgents{};
+        size_t agentTicks = 0;
         size_t pending = 0;
         uint64_t cancelled = 0;    // queued requests removed as stale before processing
         uint64_t staleSkipped = 0; // entries invalid at processing time (defense in depth)
@@ -71,6 +84,8 @@ public:
     bool setGoal(World& world, EntityId entity, glm::ivec2 goal);
     void clearGoal(World& world, EntityId entity);
     void setBudgetEnabled(bool enabled);
+    const LodSettings& lodSettings() const { return m_lodSettings; }
+    void setLodSettings(const LodSettings& settings);
     void resetMeasurements();
     const Stats& stats() const { return m_stats; }
     std::optional<State> agentState(World& world, EntityId entity) const;
@@ -87,9 +102,17 @@ public:
     const DebugLayers& debugLayers() const { return m_debugLayers; }
 
 private:
-    bool perceive(World& world, std::vector<EntityId>& agents);
+    // Передаём компоненты из perceive в act, чтобы не искать их повторно в этом кадре.
+    struct FrameAgent
+    {
+        EntityId entity;
+        AIAgent& component;
+        Transform& transform;
+        bool tickDue;
+    };
+    bool perceive(World& world, std::vector<FrameAgent>& agents, float deltaTime);
     void decide(World& world);
-    void act(World& world, const std::vector<EntityId>& agents, float deltaTime);
+    void act(const std::vector<FrameAgent>& agents, float deltaTime);
     void cancelRequest(EntityId entity);
     void request(EntityId entity, AIAgent::Navigation& agent, RequestPriority priority,
         bool keepCurrentLeg = false);
@@ -111,6 +134,8 @@ private:
     };
 
     bool m_enabled = false;
+    LodSettings m_lodSettings;
+    double m_lodTime = 0.0;
     glm::ivec2 m_minimum{-15, -11};
     glm::ivec2 m_maximum{15, 11};
     float m_clearance = 0.28f;

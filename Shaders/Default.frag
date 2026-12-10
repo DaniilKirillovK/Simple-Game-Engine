@@ -28,5 +28,5 @@ float4 main(SceneVertex input) : SV_Target
         result += (diffuse.rgb * lambert + specularShininess.rgb * spec)
             * light.colorIntensity.rgb * light.colorIntensity.w * attenuation;
     }
-    return float4(result * 2, diffuse.a);
+    return float4(result, diffuse.a);
 }

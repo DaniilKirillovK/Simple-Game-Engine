@@ -192,7 +192,7 @@ void GameplayState::exitPlayMode()
 
 void GameplayState::setupTestScene()
 {
-    std::string scenePath = "assets\\scenes\\lava_platformer.json";
+    std::string scenePath = "assets\\scenes\\ai_evacuation.json";
     const bool overridden = std::getenv("ENGINE_SCENE") != nullptr;
 
     // Test hook: run a different scene without touching the editor defaults.

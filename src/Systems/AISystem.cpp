@@ -1,6 +1,7 @@
 #include "Systems/AISystem.h"
 
 #include "Components/AIAgent.h"
+#include "Components/Camera.h"
 #include "Components/Hierarchy.h"
 #include "Components/Transform.h"
 #include "IRenderAdapter.h"
@@ -39,6 +40,58 @@ bool finite(glm::vec3 value)
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
 
+// Берём проекцию камеры на землю, чтобы её высота не влияла на LOD.
+std::optional<glm::vec2> activeCameraXZ(World& world)
+{
+    const auto& cameras = world.getComponentPool<Camera>();
+    for (size_t i = 0; i < cameras.size(); ++i)
+    {
+        if (!cameras.components()[i].isActive)
+            continue;
+        const auto* transform = world.getComponent<Transform>(cameras.entities()[i]);
+        if (transform && finite(transform->position))
+            return glm::vec2(transform->position.x, transform->position.z);
+        break;
+    }
+    return std::nullopt;
+}
+
+// Распределяем тики по ID, чтобы агенты одного уровня обновлялись в разные кадры.
+struct TickWindow
+{
+    TickWindow(double time, float dt, float hz)
+    {
+        const double cycles = time * hz;
+        begin = cycles - std::floor(cycles);
+        end = begin + static_cast<double>(dt) * hz;
+    }
+
+    bool due(EntityId entity) const
+    {
+        double phase = (entity * 2654435761u) / 4294967296.0;
+        if (phase <= begin)
+            phase += 1.0;
+        return phase <= end;
+    }
+
+    double begin, end;
+};
+
+AISystem::LodLevel distanceLod(float distanceSquared, const AISystem::LodSettings& settings,
+                              const AIAgent::Navigation& agent)
+{
+    using Level = AISystem::LodLevel;
+    // При удалении даём запас у границы, чтобы мелкие движения камеры не переключали LOD туда-сюда.
+    const float margin = agent.lastPosition ? std::min(0.5f, (settings.mediumRadius - settings.nearRadius) * 0.25f) : 0.0f;
+    const float nearLimit = settings.nearRadius + (agent.lod == Level::Near ? margin : 0.0f);
+    const float mediumLimit = settings.mediumRadius + (agent.lod == Level::Far ? 0.0f : margin);
+    if (distanceSquared <= nearLimit * nearLimit)
+        return Level::Near;
+    if (distanceSquared <= mediumLimit * mediumLimit)
+        return Level::Medium;
+    return Level::Far;
+}
+
 glm::vec4 stateColor(AIAgent::State state)
 {
     using State = AIAgent::State;
@@ -73,6 +126,7 @@ void AISystem::stop(World& world)
     m_pending.clear();
     m_sequence = 0;
     m_invalidObstacle = INVALID_ENTITY;
+    m_lodTime = 0.0;
     m_stats = {};
     configure({-15, -11}, {15, 11}, 0.28f, 4);
 }
@@ -191,6 +245,17 @@ void AISystem::setBudgetEnabled(bool enabled)
     m_stats.peakMs = 0.0f;
 }
 
+void AISystem::setLodSettings(const LodSettings& settings)
+{
+    if (!std::isfinite(settings.nearRadius) || !std::isfinite(settings.mediumRadius) ||
+        settings.nearRadius <= 0.0f || settings.mediumRadius <= settings.nearRadius ||
+        !std::isfinite(settings.mediumHz) || !std::isfinite(settings.farHz) ||
+        settings.farHz <= 0.0f || settings.mediumHz < settings.farHz)
+        throw std::invalid_argument("Invalid AI LOD distances or update rates");
+    m_lodSettings = settings;
+    m_stats.peakMs = 0.0f;
+}
+
 void AISystem::resetMeasurements()
 {
     m_stats.results.fill(0);
@@ -261,6 +326,9 @@ void AISystem::request(EntityId entity, AIAgent::Navigation& agent, RequestPrior
     m_pending.push_back({entity, agent.requestVersion, priority, m_sequence++});
     agent.lastResult.reset();
     agent.state = State::Waiting;
+    // Сбрасываем остаток времени старого маршрута при запросе нового.
+    agent.pendingMovementSeconds = 0.0f;
+    agent.wake = true;
 }
 
 bool AISystem::contains(glm::ivec2 cell) const
@@ -310,23 +378,44 @@ void AISystem::rasterize(const Transform& transform, glm::vec3 position, std::ve
             blocked[index({x, z})] = true;
 }
 
-bool AISystem::perceive(World& world, std::vector<EntityId>& agents)
+bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float deltaTime)
 {
     auto& components = world.getComponentPool<AIAgent>();
+    auto& transforms = world.getComponentPool<Transform>();
+    auto& hierarchies = world.getComponentPool<Hierarchy>();
+    const auto camera = m_lodSettings.enabled ? activeCameraXZ(world) : std::nullopt;
+    const TickWindow mediumTicks(m_lodTime, deltaTime, m_lodSettings.mediumHz);
+    const TickWindow farTicks(m_lodTime, deltaTime, m_lodSettings.farHz);
     agents.reserve(components.size());
     for (size_t i = 0; i < components.size(); ++i)
     {
         const EntityId entity = components.entities()[i];
         auto& component = components.components()[i];
         auto& agent = component.m_navigation;
-        const auto* transform = rootTransform(world, entity);
-        if (!transform || !component.hasValidSpeed())
+        auto* transform = transforms.getComponent(entity);
+        const auto* hierarchy = hierarchies.getComponent(entity);
+        if (!transform || (hierarchy && hierarchy->parent != INVALID_ENTITY) || !component.hasValidSpeed() || !world.isValidEntity(entity))
         {
             if (agent.goal || agent.lastPosition)
                 agent = {};
             continue;
         }
-        agents.push_back(entity);
+        const glm::vec2 xz(transform->position.x, transform->position.z);
+        // Без активной камеры или при выключенном LOD обновляем всех каждый кадр.
+        LodLevel level = LodLevel::Near;
+        if (camera)
+        {
+            const glm::vec2 offset = xz - *camera;
+            level = distanceLod(glm::dot(offset, offset), m_lodSettings, agent);
+        }
+        const bool tickDue = agent.wake || level != agent.lod || level == LodLevel::Near ||
+                       (level == LodLevel::Medium ? mediumTicks.due(entity) : farTicks.due(entity));
+        agent.lod = level;
+        ++m_stats.lodAgents[static_cast<size_t>(level)];
+        agents.push_back({entity, component, *transform, tickDue});
+        // После телепорта проверяем маршрут сразу, даже между тиками агента.
+        if (!tickDue && agent.lastPosition && *agent.lastPosition == xz)
+            continue;
         std::optional<glm::vec2> position;
         if (locate(transform->position))
             position.emplace(transform->position.x, transform->position.z);
@@ -381,13 +470,15 @@ bool AISystem::perceive(World& world, std::vector<EntityId>& agents)
         }
         m_blocked.swap(blocked);
         const auto isBlocked = [this](glm::ivec2 cell) { return m_blocked[index(cell)]; };
-        for (const EntityId entity : agents)
+        // Проверяем путь даже у дальних агентов, если стена перекрыла проход.
+        for (const auto& entry : agents)
         {
-            auto& agent = components.getComponent(entity)->m_navigation;
+            const EntityId entity = entry.entity;
+            auto& agent = entry.component.m_navigation;
             if (!agent.goal)
                 continue;
 
-            const auto cell = locate(world.getComponent<Transform>(entity)->position);
+            const auto cell = locate(entry.transform.position);
             const bool startFree = cell && !isBlocked(*cell);
             // While moving between centers, the current cell is part of the swept leg
             // even though the path deque already contains only future waypoints.
@@ -521,6 +612,9 @@ void AISystem::decide(World& world)
         ++m_stats.results[static_cast<size_t>(result)];
         ++m_stats.searchesByPriority[static_cast<size_t>(queued.priority)];
         agent.state = result == PathResult::Found ? State::Moving : State::Failed;
+        // Начинаем шаг по новому пути в этом кадре, исключая время ожидания в очереди.
+        agent.pendingMovementSeconds = 0.0f;
+        agent.wake = true;
     }
     if (processed && !m_stats.firstProcessed)
     {
@@ -530,18 +624,29 @@ void AISystem::decide(World& world)
     }
 }
 
-void AISystem::act(World& world, const std::vector<EntityId>& agents, float deltaTime)
+void AISystem::act(const std::vector<FrameAgent>& agents, float deltaTime)
 {
-    auto& components = world.getComponentPool<AIAgent>();
-    for (const EntityId entity : agents)
+    for (const auto& entry : agents)
     {
-        auto& component = *components.getComponent(entity);
+        auto& component = entry.component;
         auto& agent = component.m_navigation;
+        if (agent.path.empty())
+            agent.pendingMovementSeconds = 0.0f;
+        else
+            agent.pendingMovementSeconds += deltaTime;
+        if (!entry.tickDue && !agent.wake)
+        {
+            ++m_stats.states[static_cast<size_t>(agent.state)];
+            continue;
+        }
+        agent.wake = false;
+        ++m_stats.agentTicks;
         if (!agent.path.empty())
         {
-            auto& transform = *world.getComponent<Transform>(entity);
+            auto& transform = entry.transform;
             glm::vec2 position = *agent.lastPosition;
-            float remaining = component.speed * deltaTime;
+            float remaining = component.speed * agent.pendingMovementSeconds;
+            agent.pendingMovementSeconds = 0.0f;
             while (!agent.path.empty())
             {
                 const glm::vec2 target(agent.path.front());
@@ -578,16 +683,20 @@ void AISystem::update(World& world, float deltaTime)
         return;
     const auto start = Clock::now();
     m_stats.states.fill(0);
-    std::vector<EntityId> agents;
-    if (perceive(world, agents))
+    m_stats.lodAgents.fill(0);
+    m_stats.agentTicks = 0;
+    deltaTime = std::isfinite(deltaTime) ? std::max(0.0f, deltaTime) : 0.0f;
+    std::vector<FrameAgent> agents;
+    if (perceive(world, agents, deltaTime))
     {
         decide(world);
-        act(world, agents, std::isfinite(deltaTime) ? std::max(0.0f, deltaTime) : 0.0f);
+        act(agents, deltaTime);
+        m_lodTime += deltaTime;
     }
     else
     {
-        for (const EntityId entity : agents)
-            ++m_stats.states[static_cast<size_t>(world.getComponent<AIAgent>(entity)->navigation().state)];
+        for (const auto& entry : agents)
+            ++m_stats.states[static_cast<size_t>(entry.component.navigation().state)];
     }
     m_stats.agents = agents.size();
     m_stats.pending = m_pending.size();
