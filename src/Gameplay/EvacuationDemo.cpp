@@ -137,7 +137,8 @@ void EvacuationDemo::refreshHud(World& world, const AISystem& ai)
 
     std::ostringstream metrics;
     metrics << std::fixed << std::setprecision(2) << "AI " << stats.updateMs << " ms | Peak " << stats.peakMs
-            << " ms | Agents " << stats.agents << " | Pending " << stats.pending << " | Budget ";
+            << " ms | Agents " << stats.agents << " | Pending " << stats.pending
+            << " | Cancelled " << stats.cancelled << " | Budget ";
     if (stats.budgetEnabled)
         metrics << stats.pathsPerFrame << "/frame";
     else

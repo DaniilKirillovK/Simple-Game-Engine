@@ -48,7 +48,7 @@ void GameplayState::onEnter()
             return m_prefabs->instantiate(*m_world, prefab, position, fieldOverrides);
         }));
     m_world->addSystem(std::make_unique<EvacuationDemo>());
-    m_world->addSystem(std::make_unique<AISystem>());
+    m_world->addSystem(std::make_unique<AISystem>(&m_renderer));
     m_world->addSystem(std::make_unique<TransformSystem>());
     // The instancing equivalence check uses the original per-object submission order.
     m_world->addSystem(std::make_unique<RenderSystem>(&m_renderer, !m_verify));
@@ -192,7 +192,7 @@ void GameplayState::exitPlayMode()
 
 void GameplayState::setupTestScene()
 {
-    std::string scenePath = "assets\\scenes\\lava_platformer.json";
+    std::string scenePath = "assets\\scenes\\ai_evacuation.json";
     const bool overridden = std::getenv("ENGINE_SCENE") != nullptr;
 
     // Test hook: run a different scene without touching the editor defaults.
