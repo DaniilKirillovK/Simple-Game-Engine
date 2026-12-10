@@ -3,6 +3,7 @@
 #include "Components/AIAgent.h"
 #include "Systems/AISystem.h"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 
@@ -208,6 +209,11 @@ void NvrhiRenderAdapter::render(World* world)
         LOG_INFO("[console] > " + command);
         m_scriptConsole.submit(command, m_selectedEntity);
     }
+
+    // AI debug layers draw after the scene mesh pass (see AISystem::debugDraw):
+    // lines submitted during the world update would be painted over by meshes.
+    if (auto* ai = m_world->getSystem<AISystem>())
+        ai->debugDraw(*m_world);
 
     renderUI();
     
@@ -667,6 +673,7 @@ void NvrhiRenderAdapter::renderUI()
     if (m_showHierarchy) renderSceneHierarchy();
     if (m_showInspector) renderInspector();
     if (m_showStatistics) renderStatistics();
+    if (m_showAiDebug) renderAiDebug();
     if (m_showLogPanel) renderLogPanel();
     if (m_showScriptConsole) renderScriptConsole();
     if (m_showAssetBrowser) renderAssetBrowser();
@@ -1787,6 +1794,55 @@ void NvrhiRenderAdapter::renderStatistics()
     ImGui::End();
 }
 
+void NvrhiRenderAdapter::renderAiDebug()
+{
+    ImGui::Begin("AI Debug", &m_showAiDebug);
+
+    if (!m_world)
+    {
+        ImGui::TextUnformatted("No world.");
+        ImGui::End();
+        return;
+    }
+    auto* ai = m_world->getSystem<AISystem>();
+    if (!ai)
+    {
+        ImGui::TextUnformatted("AISystem is unavailable.");
+        ImGui::End();
+        return;
+    }
+
+    auto& layers = ai->debugLayers();
+    ImGui::Checkbox("Nav grid (blocked cells)", &layers.navGrid);
+    ImGui::Checkbox("Perception (obstacles + agent cells)", &layers.perception);
+    ImGui::Checkbox("States & goals", &layers.states);
+    ImGui::Checkbox("Paths", &layers.paths);
+
+    ImGui::Separator();
+    ImGui::Text("Legend (States & goals):");
+    ImGui::TextColored(ImVec4(0.55f, 0.55f, 0.55f, 1.0f), "Holding");
+    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.15f, 1.0f), "Waiting for a route");
+    ImGui::TextColored(ImVec4(0.25f, 0.9f, 0.4f, 1.0f), "Moving");
+    ImGui::TextColored(ImVec4(0.3f, 0.6f, 1.0f, 1.0f), "Arrived");
+    ImGui::TextColored(ImVec4(1.0f, 0.25f, 0.25f, 1.0f), "Route failed");
+
+    ImGui::Separator();
+    const auto& stats = ai->stats();
+    ImGui::Text("Agents %zu | Pending %zu | Update %.2f ms | Peak %.2f ms",
+        stats.agents, stats.pending, stats.updateMs, stats.peakMs);
+    ImGui::Text("Cancelled %llu | Stale skipped %llu",
+        static_cast<unsigned long long>(stats.cancelled),
+        static_cast<unsigned long long>(stats.staleSkipped));
+    using Priority = AISystem::RequestPriority;
+    ImGui::Text("Searches: blocked %u | goal %u | normal %u",
+        stats.searchesByPriority[static_cast<size_t>(Priority::Blocked)],
+        stats.searchesByPriority[static_cast<size_t>(Priority::Goal)],
+        stats.searchesByPriority[static_cast<size_t>(Priority::Normal)]);
+    ImGui::TextDisabled("Layers draw only while the AI system is active (Play mode).");
+
+    ImGui::End();
+}
+
 void NvrhiRenderAdapter::renderMainMenuBar()
 {
     m_showSaveAsScenePanel = false;
@@ -1887,6 +1943,7 @@ void NvrhiRenderAdapter::renderMainMenuBar()
             ImGui::MenuItem("Scene Hierarchy", nullptr, &m_showHierarchy);
             ImGui::MenuItem("Inspector", nullptr, &m_showInspector);
             ImGui::MenuItem("Statistics", nullptr, &m_showStatistics);
+            ImGui::MenuItem("AI Debug", nullptr, &m_showAiDebug);
             ImGui::MenuItem("Viewport", nullptr, &m_showViewport);
             ImGui::MenuItem("Log Console", nullptr, &m_showLogPanel);
             ImGui::MenuItem("Script Console", nullptr, &m_showScriptConsole);
@@ -1964,19 +2021,84 @@ void NvrhiRenderAdapter::renderLoadScenePanel()
 {
     if (ImGui::BeginPopupModal("LoadScenePanel", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        static char filename[256] = "scene.json";
-        ImGui::InputText("Filename", filename, sizeof(filename));
+        static std::vector<std::string> sceneFiles;
+        static int selectedScene = -1;
+        static std::string loadError;
+        static bool collected = false;
 
+        if (!collected)
+        {
+            collected = true;
+            sceneFiles.clear();
+            loadError.clear();
+            try
+            {
+                for (const auto& entry : std::filesystem::directory_iterator("assets\\scenes"))
+                {
+                    if (entry.is_regular_file() && entry.path().extension() == ".json")
+                        sceneFiles.push_back(entry.path().filename().string());
+                }
+            }
+            catch (const std::exception&)
+            {
+                LOG_WARNING("Load Scene panel: cannot list assets\\scenes (check the working directory)");
+            }
+            std::sort(sceneFiles.begin(), sceneFiles.end());
+            const std::string current = std::filesystem::path(m_currentScenePath).filename().string();
+            selectedScene = -1;
+            for (size_t i = 0; i < sceneFiles.size(); ++i)
+            {
+                if (sceneFiles[i] == current)
+                {
+                    selectedScene = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (selectedScene < 0 && !sceneFiles.empty())
+                selectedScene = 0;
+        }
+
+        if (sceneFiles.empty())
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "No scenes found in assets\\scenes");
+            ImGui::TextDisabled("Run the engine from out\\build\\x64-debug or pass ENGINE_SCENE.");
+        }
+        else
+        {
+            std::vector<const char*> items;
+            items.reserve(sceneFiles.size());
+            for (const auto& name : sceneFiles)
+                items.push_back(name.c_str());
+            ImGui::SetNextItemWidth(340.0f);
+            ImGui::Combo("Scene", &selectedScene, items.data(), static_cast<int>(items.size()));
+            ImGui::TextDisabled("Scenes are loaded from assets\\scenes (relative to the working directory).");
+        }
+
+        if (!loadError.empty())
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s", loadError.c_str());
+
+        const bool canLoad = selectedScene >= 0 && selectedScene < static_cast<int>(sceneFiles.size());
         if (ImGui::Button("Load"))
         {
-            m_currentScenePath = "assets\\scenes\\" + std::string(filename);
-            loadLastScene();
-            ImGui::CloseCurrentPopup();
+            if (canLoad)
+            {
+                const std::string path = "assets\\scenes\\" + sceneFiles[selectedScene];
+                if (loadScene(path))
+                {
+                    ImGui::CloseCurrentPopup();
+                    collected = false;
+                }
+                else
+                {
+                    loadError = "Load failed: see Log Console for details.";
+                }
+            }
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel"))
         {
             ImGui::CloseCurrentPopup();
+            collected = false;
         }
         ImGui::EndPopup();
     }
@@ -2650,10 +2772,9 @@ void NvrhiRenderAdapter::saveCurrentScene()
 
 void NvrhiRenderAdapter::loadLastScene()
 {
-    if (std::filesystem::exists(m_currentScenePath))
-    {
-        SceneSerializer::loadScene(*this, *m_world, m_currentScenePath);
-    }
+    // Route through loadScene so that a missing file, an active Play mode or a
+    // parse failure is diagnosed instead of failing silently.
+    loadScene(m_currentScenePath);
 }
 
 void NvrhiRenderAdapter::assetBrowserNavigateUp()
