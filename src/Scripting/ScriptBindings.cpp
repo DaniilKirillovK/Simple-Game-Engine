@@ -646,20 +646,30 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 		"key"_a, "text"_a, "Shows a HUD line over the viewport until Stop; lines are ordered by key");
 	m.def("hud_clear", [](const std::string& key) { activeSystem().clearHud(key); }, "key"_a = "");
 	auto ai = m.def_submodule("ai", "Native agent navigation for the active Play scene");
+	py::enum_<AIAgent::Behaviour>(ai, "Behaviour")
+		.value("MANUAL", AIAgent::Behaviour::Manual)
+		.value("EVACUATION", AIAgent::Behaviour::Evacuation);
 	ai.def("configure", [](int minX, int maxX, int minZ, int maxZ, float clearance, size_t pathsPerFrame)
 	{
 		navigation().configure({minX, minZ}, {maxX, maxZ}, clearance, pathsPerFrame);
 	}, "min_x"_a, "max_x"_a, "min_z"_a, "max_z"_a, "clearance"_a, "paths_per_frame"_a);
-	ai.def("add_agent", [](const EntityHandle& entity, float speed)
+	ai.def("add_agent", [](const EntityHandle& entity, float speed, AIAgent::Behaviour behaviour)
 	{
 		requireValid(entity);
-		navigation().addAgent(activeWorld(), entity.id, speed);
-	}, "entity"_a, "speed"_a);
+		navigation().addAgent(activeWorld(), entity.id, speed, behaviour);
+	}, "entity"_a, "speed"_a, "behaviour"_a = AIAgent::Behaviour::Manual);
 	ai.def("remove_agent", [](const EntityHandle& entity)
 	{
 		requireValid(entity);
 		navigation().removeAgent(activeWorld(), entity.id);
 	}, "entity"_a);
+	ai.def("set_speed", [](const EntityHandle& entity, float speed)
+	{
+		auto& agent = requireComponent<AIAgent>(entity, "AI Agent");
+		if (!std::isfinite(speed) || speed <= 0.0f)
+			throw std::invalid_argument("A navigation agent requires positive finite speed");
+		agent.speed = speed;
+	}, "entity"_a, "speed"_a);
 	ai.def("add_obstacle", [](const EntityHandle& entity)
 	{
 		requireValid(entity);

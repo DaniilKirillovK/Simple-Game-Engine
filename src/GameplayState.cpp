@@ -154,12 +154,13 @@ void GameplayState::enterPlayMode()
 
     m_playModeActive = true;
     m_world->getSystem<AISystem>()->setEnabled(true);
-    m_world->getSystem<EvacuationDemo>()->start(*m_world);
 
     if (ScriptSystem* scriptSystem = m_world->getSystem<ScriptSystem>())
     {
         scriptSystem->start(*m_world);
     }
+
+    m_world->getSystem<EvacuationDemo>()->start(*m_world);
 }
 
 void GameplayState::exitPlayMode()

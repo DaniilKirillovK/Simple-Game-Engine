@@ -76,7 +76,8 @@ public:
 
     // The grid describes flat XZ navigation for root entities.
     void configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance, size_t pathsPerFrame);
-    void addAgent(World& world, EntityId entity, float speed);
+    void addAgent(World& world, EntityId entity, float speed,
+        AIAgent::Behaviour behaviour = AIAgent::Behaviour::Manual);
     void removeAgent(World& world, EntityId entity);
     void addObstacle(World& world, EntityId entity);
     void removeObstacle(EntityId entity);

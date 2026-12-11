@@ -147,15 +147,16 @@ void AISystem::configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance
     m_blocked.clear();
 }
 
-void AISystem::addAgent(World& world, EntityId entity, float speed)
+void AISystem::addAgent(World& world, EntityId entity, float speed, AIAgent::Behaviour behaviour)
 {
     const auto* transform = rootTransform(world, entity);
-    const AIAgent component(speed);
+    AIAgent component(speed);
     if (!transform || !component.hasValidSpeed())
         throw std::invalid_argument("A navigation agent requires a root Transform and positive finite speed");
     auto& agents = world.getComponentPool<AIAgent>();
     if (agents.hasComponent(entity))
         throw std::invalid_argument("Entity already has an AI Agent component");
+    component.behaviour = behaviour;
     agents.addComponent(entity, component);
 }
 
