@@ -25,6 +25,7 @@ private:
     bool m_ready = false;
     bool m_restartRequested = false;
     int m_destination = 0;
+    uint64_t m_group = 0;
     EntityId m_gate = INVALID_ENTITY;
     float m_refreshDelay = 0.0f;
     std::vector<EntityId> m_agents;

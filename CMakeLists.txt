@@ -12,6 +12,29 @@ set(IMGUIZMO_DIR "${CMAKE_SOURCE_DIR}/libs/imgui/imguizmo")
 set(PYBIND11_DIR "${CMAKE_SOURCE_DIR}/libs/pybind11")
 set(PYTHON_DIR "${CMAKE_SOURCE_DIR}/libs/python")
 
+option(ENGINE_AI_TESTS_ONLY "Build navigation tests without the Windows renderer" OFF)
+
+enable_testing()
+
+add_library(engine_ai_test_support STATIC
+    src/Systems/AISystem.cpp
+    src/Systems/AIGroupNavigation.cpp
+    src/Logger.cpp)
+target_include_directories(engine_ai_test_support PUBLIC src external/tracy "${GLM_DIR}")
+
+add_executable(ai_lod_test tests/ai/DistanceLod.cpp)
+target_link_libraries(ai_lod_test PRIVATE engine_ai_test_support)
+add_test(NAME ai_distance_lod COMMAND ai_lod_test)
+
+add_executable(ai_group_test tests/ai/GroupNavigation.cpp src/Gameplay/EvacuationDemo.cpp src/InputHandler.cpp)
+target_link_libraries(ai_group_test PRIVATE engine_ai_test_support)
+add_test(NAME ai_group_navigation COMMAND ai_group_test)
+set_tests_properties(ai_group_navigation PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+if(ENGINE_AI_TESTS_ONLY)
+    return()
+endif()
+
 include(cmake/Graphics.cmake)
 
 file(GLOB IMGUI_SOURCES
@@ -27,7 +50,7 @@ add_executable(${PROJECT_NAME} ${IMGUI_SOURCES} ${IMGUIZMO_DIR} "GameEngine.cpp"
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE TRACY_ENABLE)
 target_sources(${PROJECT_NAME} PRIVATE src/ShaderReflection.cpp)
-target_sources(${PROJECT_NAME} PRIVATE src/Systems/AISystem.cpp src/Gameplay/EvacuationDemo.cpp)
+target_sources(${PROJECT_NAME} PRIVATE src/Systems/AISystem.cpp src/Systems/AIGroupNavigation.cpp src/Gameplay/EvacuationDemo.cpp)
 target_compile_definitions(${PROJECT_NAME} PRIVATE ENGINE_SCRIPTS_SOURCE_DIR="${CMAKE_SOURCE_DIR}/scripts")
 target_compile_definitions(${PROJECT_NAME} PRIVATE ENGINE_PREFABS_SOURCE_DIR="${CMAKE_SOURCE_DIR}/assets/prefabs")
 if(MSVC)
@@ -122,11 +145,6 @@ add_custom_command(TARGET GameEngine POST_BUILD
         "${dxc_SOURCE_DIR}/bin/x64/dxil.dll"
         $<TARGET_FILE_DIR:GameEngine>)
 
-enable_testing()
-
-add_executable(ai_lod_test tests/ai/DistanceLod.cpp src/Systems/AISystem.cpp src/Logger.cpp)
-target_include_directories(ai_lod_test PRIVATE src external/tracy "${GLM_DIR}")
-add_test(NAME ai_distance_lod COMMAND ai_lod_test)
 add_test(NAME render_test_d3d12 COMMAND GameEngine --render-test d3d12 --golden "${CMAKE_SOURCE_DIR}/tests/render/golden")
 add_test(NAME render_test_vulkan COMMAND GameEngine --render-test vulkan --golden "${CMAKE_SOURCE_DIR}/tests/render/golden")
 set_tests_properties(render_test_d3d12 render_test_vulkan PROPERTIES

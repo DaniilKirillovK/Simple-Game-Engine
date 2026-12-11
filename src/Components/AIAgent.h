@@ -37,6 +37,7 @@ public:
         InvalidGoal, 
         BlockedGoal, 
         Unreachable, 
+        NotEnoughSpace,
         Count 
     };
 
@@ -57,15 +58,21 @@ public:
         // Monotonic version of the newest navigation request: queue entries
         // carrying an older version are stale and get cancelled.
         uint64_t requestVersion = 0;
+        uint64_t group = 0;
+        std::optional<glm::ivec2> reservedCell;
+        float blockedSeconds = 0.0f;
+        bool yielding = false;
     };
 
     AIAgent() = default;
     explicit AIAgent(float movementSpeed) : speed(movementSpeed) {}
 
     bool hasValidSpeed() const { return std::isfinite(speed) && speed > 0.0f; }
+    bool hasValidRadius() const { return std::isfinite(radius) && radius > 0.0f && radius < 0.5f; }
     const Navigation& navigation() const { return m_navigation; }
 
     float speed = 3.0f;
+    float radius = 0.24f;
     Behaviour behaviour = Behaviour::Manual;
 
 private:

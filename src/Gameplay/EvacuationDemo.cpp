@@ -57,6 +57,7 @@ void EvacuationDemo::start(World& world)
         ai.configure({-15, -11}, {15, 11}, 0.28f, 4);
         for (const EntityId obstacle : m_obstacles)
             ai.addObstacle(world, obstacle);
+        m_group = ai.createGroup(world, m_agents);
         m_ready = true;
     }
     catch (const std::exception& error)
@@ -75,6 +76,7 @@ void EvacuationDemo::setEnabled(bool enabled)
     m_ready = m_restartRequested = false;
     m_gate = INVALID_ENTITY;
     m_destination = 0;
+    m_group = 0;
     m_refreshDelay = 0.0f;
     m_agents.clear();
     m_obstacles.clear();
@@ -91,19 +93,11 @@ void EvacuationDemo::selectDestination(World& world, AISystem& ai, int destinati
     m_notice.clear();
     m_lastFailure.clear();
     ai.resetMeasurements();
-    for (size_t index = 0; index < m_agents.size(); ++index)
-    {
-        const EntityId entity = m_agents[index];
-        const auto* agent = world.getComponent<AIAgent>(entity);
-        if (!agent || agent->behaviour != AIAgent::Behaviour::Evacuation)
-            continue;
-        const int row = static_cast<int>(index % 10);
-        const int column = static_cast<int>(index / 10);
-        const glm::ivec2 goal = destination == 3 ? glm::ivec2(12, 0) :
-            glm::ivec2(5 + column, row + (destination == 1 ? -10 : 1));
-        if (!ai.setGoal(world, entity, goal))
-            LOG_WARNING("Evacuation agent " + std::to_string(entity) + " requires a root Transform and positive finite speed");
-    }
+    const glm::ivec2 minimum = destination == 3 ? glm::ivec2(12, 0) :
+        glm::ivec2(5, destination == 1 ? -10 : 1);
+    const glm::ivec2 maximum = destination == 3 ? minimum : minimum + glm::ivec2(4, 9);
+    if (!ai.setGroupDestination(world, m_group, minimum, maximum))
+        LOG_WARNING("Evacuation group is unavailable");
 }
 
 void EvacuationDemo::refreshHud(World& world, const AISystem& ai)
@@ -161,7 +155,11 @@ void EvacuationDemo::refreshHud(World& world, const AISystem& ai)
         LOG_WARNING("Evacuation navigation: " + failure);
         m_lastFailure = failure;
     }
-    m_hud = {controls, status.str(), metrics.str()};
+    std::ostringstream groupMetrics;
+    groupMetrics << "Group " << m_group << " | Fields " << stats.fieldBuilds
+        << " | Shared routes " << stats.sharedPaths << " | Local detours " << stats.groupDetours
+        << " | Avoided collisions " << stats.avoidedMoves;
+    m_hud = {controls, status.str(), metrics.str(), groupMetrics.str()};
     if (!m_notice.empty())
         m_hud.push_back(m_notice);
     if (!failure.empty())

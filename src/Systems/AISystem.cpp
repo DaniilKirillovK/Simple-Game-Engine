@@ -124,6 +124,9 @@ void AISystem::stop(World& world)
         agent.m_navigation = {};
     m_obstacles.clear();
     m_pending.clear();
+    m_groups.clear();
+    m_gridRevision = 0;
+    m_movementFrame = 0;
     m_sequence = 0;
     m_invalidObstacle = INVALID_ENTITY;
     m_lodTime = 0.0;
@@ -133,7 +136,7 @@ void AISystem::stop(World& world)
 
 void AISystem::configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance, size_t pathsPerFrame)
 {
-    if (m_stats.agents || !m_pending.empty() || !m_obstacles.empty())
+    if (m_stats.agents || !m_pending.empty() || !m_obstacles.empty() || !m_groups.empty())
         throw std::logic_error("Configure navigation before registering agents or obstacles");
     if (minimum.x < -4096 || minimum.y < -4096 || maximum.x > 4096 || maximum.y > 4096 ||
         minimum.x > maximum.x || minimum.y > maximum.y ||
@@ -147,12 +150,13 @@ void AISystem::configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance
     m_blocked.clear();
 }
 
-void AISystem::addAgent(World& world, EntityId entity, float speed, AIAgent::Behaviour behaviour)
+void AISystem::addAgent(World& world, EntityId entity, float speed, AIAgent::Behaviour behaviour, float radius)
 {
     const auto* transform = rootTransform(world, entity);
     AIAgent component(speed);
-    if (!transform || !component.hasValidSpeed())
-        throw std::invalid_argument("A navigation agent requires a root Transform and positive finite speed");
+    component.radius = radius;
+    if (!transform || !component.hasValidSpeed() || !component.hasValidRadius())
+        throw std::invalid_argument("A navigation agent requires a root Transform, positive finite speed and radius below half a cell");
     auto& agents = world.getComponentPool<AIAgent>();
     if (agents.hasComponent(entity))
         throw std::invalid_argument("Entity already has an AI Agent component");
@@ -162,6 +166,7 @@ void AISystem::addAgent(World& world, EntityId entity, float speed, AIAgent::Beh
 
 void AISystem::removeAgent(World& world, EntityId entity)
 {
+    leaveGroup(world, entity);
     world.getComponentPool<AIAgent>().removeComponent(entity);
     cancelRequest(entity);
 }
@@ -214,8 +219,9 @@ bool AISystem::tryMoveObstacle(World& world, EntityId entity, glm::vec3 position
 bool AISystem::setGoal(World& world, EntityId entity, glm::ivec2 goal)
 {
     auto* component = world.getComponent<AIAgent>(entity);
-    if (!m_enabled || !component || !component->hasValidSpeed() || !rootTransform(world, entity))
+    if (!m_enabled || !component || !component->hasValidSpeed() || !component->hasValidRadius() || !rootTransform(world, entity))
         return false;
+    leaveGroup(world, entity);
     auto& agent = component->m_navigation;
     if (agent.goal != goal)
     {
@@ -227,6 +233,7 @@ bool AISystem::setGoal(World& world, EntityId entity, glm::ivec2 goal)
 
 void AISystem::clearGoal(World& world, EntityId entity)
 {
+    leaveGroup(world, entity);
     if (auto* agent = world.getComponent<AIAgent>(entity))
         agent->m_navigation = {};
     cancelRequest(entity);
@@ -264,6 +271,8 @@ void AISystem::resetMeasurements()
     m_stats.cancelled = m_stats.staleSkipped = 0;
     m_stats.firstProcessed = m_stats.firstQueued = 0;
     m_stats.firstSearchMs = m_stats.peakMs = 0.0f;
+    m_stats.fieldBuilds = m_stats.fieldCellsVisited = m_stats.sharedPaths = 0;
+    m_stats.groupDetours = m_stats.avoidedMoves = 0;
 }
 
 const char* AISystem::stateName(State state)
@@ -288,6 +297,7 @@ const char* AISystem::resultName(PathResult result)
     case PathResult::InvalidGoal: return "target outside arena";
     case PathResult::BlockedGoal: return "target blocked";
     case PathResult::Unreachable: return "no route to target";
+    case PathResult::NotEnoughSpace: return "not enough free destination cells";
     default: return "unknown path result";
     }
 }
@@ -381,6 +391,7 @@ void AISystem::rasterize(const Transform& transform, glm::vec3 position, std::ve
 
 bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float deltaTime)
 {
+    pruneGroups(world);
     auto& components = world.getComponentPool<AIAgent>();
     auto& transforms = world.getComponentPool<Transform>();
     auto& hierarchies = world.getComponentPool<Hierarchy>();
@@ -395,7 +406,7 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
         auto& agent = component.m_navigation;
         auto* transform = transforms.getComponent(entity);
         const auto* hierarchy = hierarchies.getComponent(entity);
-        if (!transform || (hierarchy && hierarchy->parent != INVALID_ENTITY) || !component.hasValidSpeed() || !world.isValidEntity(entity))
+        if (!transform || (hierarchy && hierarchy->parent != INVALID_ENTITY) || !component.hasValidSpeed() || !component.hasValidRadius() || !world.isValidEntity(entity))
         {
             if (agent.goal || agent.lastPosition)
                 agent = {};
@@ -420,14 +431,31 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
         std::optional<glm::vec2> position;
         if (locate(transform->position))
             position.emplace(transform->position.x, transform->position.z);
-        if (agent.goal && agent.lastPosition != position)
-            request(entity, agent, RequestPriority::Normal);
+        if (agent.lastPosition != position)
+        {
+            if (agent.group)
+            {
+                agent.path.clear();
+                agent.reservedCell.reset();
+                requestGroup(world, agent.group, RequestPriority::Normal);
+            }
+            else if (agent.goal)
+                request(entity, agent, RequestPriority::Normal);
+        }
         agent.lastPosition = position;
     }
     // ECS destruction may remove a queued component between updates: drop the
     // entry, it is stale. A version mismatch is handled at processing time.
     const auto isStale = [&](const Request& queued)
     {
+        if (queued.group)
+        {
+            const auto group = m_groups.find(queued.group);
+            const bool stale = group == m_groups.end() || !group->second.waiting
+                || group->second.requestVersion != queued.version;
+            m_stats.cancelled += stale;
+            return stale;
+        }
         const auto* component = components.getComponent(queued.entity);
         if (component && component->navigation().state == State::Waiting
             && component->navigation().requestVersion == queued.version)
@@ -469,13 +497,28 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
             for (size_t i = 0; i < blocked.size() && !opened; ++i)
                 opened = m_blocked[i] && !blocked[i];
         }
+        const bool hadGrid = !m_blocked.empty();
         m_blocked.swap(blocked);
+        ++m_gridRevision;
+        for (const auto& entry : m_groups)
+            if (entry.second.minimum)
+                requestGroup(world, entry.first, hadGrid ? RequestPriority::Blocked : RequestPriority::Normal);
         const auto isBlocked = [this](glm::ivec2 cell) { return m_blocked[index(cell)]; };
         // Проверяем путь даже у дальних агентов, если стена перекрыла проход.
         for (const auto& entry : agents)
         {
             const EntityId entity = entry.entity;
             auto& agent = entry.component.m_navigation;
+            if (agent.group)
+            {
+                const auto cell = locate(entry.transform.position);
+                if (!cell || isBlocked(*cell) || (!agent.path.empty() && isBlocked(agent.path.front())))
+                {
+                    agent.path.clear();
+                    agent.reservedCell.reset();
+                }
+                continue;
+            }
             if (!agent.goal)
                 continue;
 
@@ -571,7 +614,8 @@ void AISystem::decide(World& world)
 {
     const auto start = Clock::now();
     const size_t queued = m_pending.size();
-    const size_t budget = m_stats.budgetEnabled ? m_stats.pathsPerFrame : m_pending.size();
+    const size_t budget = m_stats.budgetEnabled ? m_stats.pathsPerFrame : (std::numeric_limits<size_t>::max)();
+    m_remainingSearchBudget = budget;
     size_t processed = 0;
     while (processed < budget && !m_pending.empty())
     {
@@ -588,6 +632,20 @@ void AISystem::decide(World& world)
         const Request queued = m_pending[best];
         m_pending.erase(m_pending.begin() + best);
 
+        if (queued.group)
+        {
+            const auto group = m_groups.find(queued.group);
+            if (group == m_groups.end() || !group->second.waiting || group->second.requestVersion != queued.version)
+            {
+                ++m_stats.staleSkipped;
+                continue;
+            }
+            ++processed;
+            --m_remainingSearchBudget;
+            ++m_stats.searchesByPriority[static_cast<size_t>(queued.priority)];
+            buildGroup(world, queued.group);
+            continue;
+        }
         auto* component = world.getComponent<AIAgent>(queued.entity);
         // Lazy cancellation: an entry superseded between enqueue and processing
         // must not consume the search budget.
@@ -604,6 +662,7 @@ void AISystem::decide(World& world)
         }
 
         ++processed;
+        --m_remainingSearchBudget;
         auto cell = locate(world.getComponent<Transform>(queued.entity)->position);
         if (cell && !agent.path.empty())
             cell = agent.path.front();
@@ -627,8 +686,28 @@ void AISystem::decide(World& world)
 
 void AISystem::act(const std::vector<FrameAgent>& agents, float deltaTime)
 {
-    for (const auto& entry : agents)
+    std::vector<size_t> order;
+    order.reserve(agents.size());
+    for (size_t i = 0; i < agents.size(); ++i)
+        order.push_back(i);
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
     {
+        const auto& left = agents[a].component.navigation();
+        const auto& right = agents[b].component.navigation();
+        if (left.group && right.group && left.path.size() != right.path.size())
+            return left.path.size() < right.path.size();
+        if (static_cast<bool>(left.group) != static_cast<bool>(right.group))
+            return !left.group;
+        return agents[a].entity < agents[b].entity;
+    });
+    if (!order.empty())
+    {
+        const size_t offset = m_movementFrame++ % order.size();
+        std::rotate(order.begin(), order.begin() + offset, order.end());
+    }
+    for (const size_t i : order)
+    {
+        const auto& entry = agents[i];
         auto& component = entry.component;
         auto& agent = component.m_navigation;
         if (agent.path.empty())
@@ -636,43 +715,86 @@ void AISystem::act(const std::vector<FrameAgent>& agents, float deltaTime)
         else
             agent.pendingMovementSeconds += deltaTime;
         if (!entry.tickDue && !agent.wake)
-        {
-            ++m_stats.states[static_cast<size_t>(agent.state)];
             continue;
-        }
         agent.wake = false;
         ++m_stats.agentTicks;
-        if (!agent.path.empty())
+        if (!agent.path.empty() && agent.lastPosition)
         {
             auto& transform = entry.transform;
             glm::vec2 position = *agent.lastPosition;
-            float remaining = component.speed * agent.pendingMovementSeconds;
+            const float elapsed = agent.pendingMovementSeconds;
+            float remaining = component.speed * elapsed;
             agent.pendingMovementSeconds = 0.0f;
+            bool blocked = false;
             while (!agent.path.empty())
             {
-                const glm::vec2 target(agent.path.front());
-                const glm::vec2 offset = target - position;
-                const float distance = glm::length(offset);
-                if (distance > remaining)
+                glm::vec2 target(agent.path.front());
+                glm::vec2 offset = target - position;
+                float distance = glm::length(offset);
+                if (distance < 0.00001f)
                 {
-                    position += offset * (remaining / distance);
+                    position = target;
+                    agent.path.pop_front();
+                    agent.reservedCell.reset();
+                    continue;
+                }
+                const auto current = locate({position.x, 0.0f, position.y});
+                const bool centered = current && glm::length(position - glm::vec2(*current)) < 0.0001f;
+                if (agent.group && centered && !cellAvailable(entry, agent.path.front(), agents))
+                {
+                    agent.blockedSeconds += elapsed;
+                    if (agent.state == State::Moving && agent.blockedSeconds >= 0.25f && detour(entry, agents))
+                    {
+                        target = glm::vec2(agent.path.front());
+                        offset = target - position;
+                        distance = glm::length(offset);
+                    }
+                    else
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+                const float travel = std::min(distance, remaining);
+                if (travel <= 0.0f)
+                    break;
+                const glm::vec2 next = position + offset * (travel / distance);
+                if (!m_groups.empty() && !segmentAvailable(entry, position, next, agents))
+                {
+                    blocked = true;
+                    agent.blockedSeconds += elapsed;
                     break;
                 }
-                position = target;
-                agent.path.pop_front();
-                remaining -= distance;
-            }
-            if (position != *agent.lastPosition)
-            {
+                if (agent.group)
+                    agent.reservedCell = agent.path.front();
+                position = next;
                 transform.position.x = position.x;
                 transform.position.z = position.y;
                 transform.markDirty();
                 agent.lastPosition = position;
+                remaining -= travel;
+                agent.blockedSeconds = 0.0f;
+                if (travel + 0.00001f < distance)
+                    break;
+                position = target;
+                agent.path.pop_front();
+                agent.reservedCell.reset();
             }
+            if (blocked)
+                ++m_stats.avoidedMoves;
             if (agent.path.empty() && agent.state == State::Moving)
-                agent.state = State::Arrived;
+            {
+                if (agent.yielding && agent.goal)
+                {
+                    agent.yielding = false;
+                    const auto cell = locate(transform.position);
+                    if (cell)
+                        groupPath(agent.group, *cell, *agent.goal, agent.path);
+                }
+                if (agent.path.empty())
+                    agent.state = State::Arrived;
+            }
         }
-        ++m_stats.states[static_cast<size_t>(agent.state)];
     }
 }
 
@@ -692,6 +814,9 @@ void AISystem::update(World& world, float deltaTime)
     {
         decide(world);
         act(agents, deltaTime);
+        m_stats.states.fill(0);
+        for (const auto& entry : agents)
+            ++m_stats.states[static_cast<size_t>(entry.component.navigation().state)];
         m_lodTime += deltaTime;
     }
     else
@@ -700,6 +825,10 @@ void AISystem::update(World& world, float deltaTime)
             ++m_stats.states[static_cast<size_t>(entry.component.navigation().state)];
     }
     m_stats.agents = agents.size();
+    m_stats.groups = m_groups.size();
+    m_stats.groupedAgents = 0;
+    for (const auto& group : m_groups)
+        m_stats.groupedAgents += group.second.members.size();
     m_stats.pending = m_pending.size();
     m_stats.updateMs = millisecondsSince(start);
     m_stats.peakMs = std::max(m_stats.peakMs, m_stats.updateMs);
@@ -796,7 +925,9 @@ void AISystem::debugDraw(World& world)
         {
             constexpr float pathY = 0.26f;
             glm::vec3 previous(transform->position.x, pathY, transform->position.z);
-            const glm::vec4 color(0.5f, 0.85f, 1.0f, 0.9f);
+            const float hue = static_cast<float>((agent.group * 47) % 100) / 100.0f;
+            const glm::vec4 color = agent.group ? glm::vec4(0.3f + hue * 0.6f, 0.85f - hue * 0.35f, 0.9f, 0.9f)
+                : glm::vec4(0.5f, 0.85f, 1.0f, 0.9f);
             for (const glm::ivec2 waypoint : agent.path)
             {
                 const glm::vec3 point(waypoint.x, pathY, waypoint.y);
@@ -809,6 +940,47 @@ void AISystem::debugDraw(World& world)
                 m_renderer->drawDebugLine(previous, goal, color);
             }
         }
+    }
+
+    for (const auto& entry : m_groups)
+    {
+        const auto& group = entry.second;
+        if (!group.minimum || !group.maximum)
+            continue;
+        const float hue = static_cast<float>((entry.first * 47) % 100) / 100.0f;
+        const glm::vec4 color(0.3f + hue * 0.6f, 0.85f - hue * 0.35f, 0.9f, 0.85f);
+        if (m_debugLayers.groups)
+        {
+            m_renderer->drawDebugAABB(
+                {group.minimum->x - 0.5f, 0.3f, group.minimum->y - 0.5f},
+                {group.maximum->x + 0.5f, 0.35f, group.maximum->y + 0.5f}, color);
+            for (const EntityId entity : group.members)
+                if (const auto* component = world.getComponent<AIAgent>(entity))
+                {
+                    const auto& navigation = component->navigation();
+                    if (navigation.goal)
+                        drawCell(*navigation.goal, 0.31f, 0.36f, color);
+                    if (const auto* transform = world.getComponent<Transform>(entity))
+                        m_renderer->drawDebugSphere({transform->position.x, 1.1f, transform->position.z}, 0.09f, color);
+                }
+        }
+        if (m_debugLayers.flowFields && !group.waiting && group.gridRevision == m_gridRevision)
+            for (size_t i = 0; i < group.parent.size(); ++i)
+            {
+                if (group.parent[i] < 0)
+                    continue;
+                const auto cell = cellAt(static_cast<int>(i));
+                const glm::vec2 direction = glm::normalize(glm::vec2(cellAt(group.parent[i]) - cell));
+                const glm::vec2 side(-direction.y, direction.x);
+                const glm::vec2 tip = glm::vec2(cell) + direction * 0.3f;
+                const glm::vec2 tail = glm::vec2(cell) - direction * 0.2f;
+                m_renderer->drawDebugLine({tail.x, 0.4f, tail.y}, {tip.x, 0.4f, tip.y}, color);
+                for (const float sign : {-1.0f, 1.0f})
+                {
+                    const auto wing = tip - direction * 0.14f + side * (0.1f * sign);
+                    m_renderer->drawDebugLine({tip.x, 0.4f, tip.y}, {wing.x, 0.4f, wing.y}, color);
+                }
+            }
     }
 
     m_renderer->endDebugDraw();

@@ -653,11 +653,11 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 	{
 		navigation().configure({minX, minZ}, {maxX, maxZ}, clearance, pathsPerFrame);
 	}, "min_x"_a, "max_x"_a, "min_z"_a, "max_z"_a, "clearance"_a, "paths_per_frame"_a);
-	ai.def("add_agent", [](const EntityHandle& entity, float speed, AIAgent::Behaviour behaviour)
+	ai.def("add_agent", [](const EntityHandle& entity, float speed, AIAgent::Behaviour behaviour, float radius)
 	{
 		requireValid(entity);
-		navigation().addAgent(activeWorld(), entity.id, speed, behaviour);
-	}, "entity"_a, "speed"_a, "behaviour"_a = AIAgent::Behaviour::Manual);
+		navigation().addAgent(activeWorld(), entity.id, speed, behaviour, radius);
+	}, "entity"_a, "speed"_a, "behaviour"_a = AIAgent::Behaviour::Manual, "radius"_a = 0.24f);
 	ai.def("remove_agent", [](const EntityHandle& entity)
 	{
 		requireValid(entity);
@@ -691,6 +691,67 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 		if (!navigation().setGoal(activeWorld(), entity.id, {x, z}))
 			throw std::invalid_argument("A navigation agent requires an AI Agent component, root Transform and positive finite speed");
 	}, "entity"_a, "x"_a, "z"_a);
+	ai.def("clear_goal", [](const EntityHandle& entity)
+	{
+		requireValid(entity);
+		navigation().clearGoal(activeWorld(), entity.id);
+	}, "entity"_a);
+	ai.def("create_group", [](const std::vector<EntityHandle>& entities)
+	{
+		std::vector<EntityId> members;
+		members.reserve(entities.size());
+		for (const auto& entity : entities)
+		{
+			requireValid(entity);
+			members.push_back(entity.id);
+		}
+		return navigation().createGroup(activeWorld(), members);
+	}, "entities"_a);
+	ai.def("remove_group", [](AISystem::GroupId group)
+	{
+		return navigation().removeGroup(activeWorld(), group);
+	}, "group"_a);
+	ai.def("leave_group", [](const EntityHandle& entity)
+	{
+		requireValid(entity);
+		return navigation().leaveGroup(activeWorld(), entity.id);
+	}, "entity"_a);
+	ai.def("set_group_goal", [](AISystem::GroupId group, int x, int z, int radius)
+	{
+		if (!navigation().setGroupGoal(activeWorld(), group, {x, z}, radius))
+			throw std::invalid_argument("Navigation group is unavailable");
+	}, "group"_a, "x"_a, "z"_a, "arrival_radius"_a = 4);
+	ai.def("set_group_area", [](AISystem::GroupId group, int minX, int maxX, int minZ, int maxZ)
+	{
+		if (!navigation().setGroupDestination(activeWorld(), group, {minX, minZ}, {maxX, maxZ}))
+			throw std::invalid_argument("Navigation group is unavailable");
+	}, "group"_a, "min_x"_a, "max_x"_a, "min_z"_a, "max_z"_a);
+	ai.def("clear_group_goal", [](AISystem::GroupId group)
+	{
+		return navigation().clearGroupGoal(activeWorld(), group);
+	}, "group"_a);
+	ai.def("group_info", [](AISystem::GroupId group) -> py::object
+	{
+		const auto info = navigation().groupInfo(activeWorld(), group);
+		if (!info)
+			return py::none();
+		py::dict result("id"_a = info->id, "members"_a = info->members, "moving"_a = info->moving,
+			"arrived"_a = info->arrived, "failed"_a = info->failed, "waiting"_a = info->waiting);
+		result["minimum"] = info->minimum ? py::object(py::make_tuple(info->minimum->x, info->minimum->y)) : py::object(py::none());
+		result["maximum"] = info->maximum ? py::object(py::make_tuple(info->maximum->x, info->maximum->y)) : py::object(py::none());
+		return result;
+	}, "group"_a);
+	ai.def("groups", [] { return navigation().groupIds(); });
+	ai.def("agent_info", [](const EntityHandle& entity)
+	{
+		const auto& agent = requireComponent<AIAgent>(entity, "AI Agent");
+		const auto& state = agent.navigation();
+		py::dict result("group"_a = state.group, "state"_a = AISystem::stateName(state.state),
+			"speed"_a = agent.speed, "radius"_a = agent.radius);
+		result["goal"] = state.goal ? py::object(py::make_tuple(state.goal->x, state.goal->y)) : py::object(py::none());
+		result["last_result"] = state.lastResult ? py::object(py::str(AISystem::resultName(*state.lastResult))) : py::object(py::none());
+		return result;
+	}, "entity"_a);
 	ai.def("set_budget_enabled", [](bool enabled) { navigation().setBudgetEnabled(enabled); }, "enabled"_a);
 	ai.def("reset_measurements", [] { navigation().resetMeasurements(); });
 	ai.def("stats", []
@@ -714,7 +775,11 @@ PYBIND11_EMBEDDED_MODULE(engine, m)
 			"first_processed"_a = stats.firstProcessed, "first_queued"_a = stats.firstQueued,
 			"first_search_ms"_a = stats.firstSearchMs, "update_ms"_a = stats.updateMs, "peak_ms"_a = stats.peakMs,
 			"budget_enabled"_a = stats.budgetEnabled, "paths_per_frame"_a = stats.pathsPerFrame,
-			"failures"_a = failures, "searches_by_priority"_a = priorities);
+			"failures"_a = failures, "searches_by_priority"_a = priorities,
+			"groups"_a = stats.groups, "grouped_agents"_a = stats.groupedAgents,
+			"field_builds"_a = stats.fieldBuilds, "field_cells_visited"_a = stats.fieldCellsVisited,
+			"shared_paths"_a = stats.sharedPaths, "group_detours"_a = stats.groupDetours,
+			"avoided_moves"_a = stats.avoidedMoves);
 	});
 	m.def("screen_flash", [](const glm::vec3& color, float alpha, float duration)
 		{
