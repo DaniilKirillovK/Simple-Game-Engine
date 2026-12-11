@@ -129,6 +129,7 @@ nlohmann::json SceneSerializer::serializeEntity(World& world, EntityId e)
     {
         ej["ai_agent"] = {
             {"speed", agent->speed},
+            {"radius", agent->radius},
             {"behaviour", agent->behaviour == AIAgent::Behaviour::Evacuation ? "evacuation" : "manual"}
         };
     }
@@ -256,6 +257,9 @@ void SceneSerializer::deserializeEntity(
         AIAgent loaded(j.value("speed", 3.0f));
         if (!loaded.hasValidSpeed())
             throw std::invalid_argument("ai_agent speed must be positive and finite");
+        loaded.radius = j.value("radius", 0.24f);
+        if (!loaded.hasValidRadius())
+            throw std::invalid_argument("ai_agent radius must be positive, finite and less than half a cell");
         const auto behaviour = j.value("behaviour", std::string("manual"));
         if (behaviour == "evacuation")
             loaded.behaviour = AIAgent::Behaviour::Evacuation;

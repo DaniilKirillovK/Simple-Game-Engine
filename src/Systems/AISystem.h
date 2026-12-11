@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <unordered_set>
 #include <vector>
 
@@ -19,6 +20,20 @@ public:
     using State = AIAgent::State;
     using PathResult = AIAgent::PathResult;
     using LodLevel = AIAgent::LodLevel;
+    using GroupId = uint64_t;
+    static constexpr GroupId InvalidGroup = 0;
+
+    struct GroupInfo
+    {
+        GroupId id = InvalidGroup;
+        std::vector<EntityId> members;
+        std::optional<glm::ivec2> minimum;
+        std::optional<glm::ivec2> maximum;
+        size_t moving = 0;
+        size_t arrived = 0;
+        size_t failed = 0;
+        bool waiting = false;
+    };
 
     // Общие радиусы и частоты для всех агентов мира сохраняются между запусками Play.
     struct LodSettings
@@ -46,6 +61,8 @@ public:
         bool perception = true; // per-obstacle rasterization + agent start cells
         bool states = true;     // state markers above agents + goal cells
         bool paths = true;      // remaining route of every agent
+        bool groups = true;
+        bool flowFields = false;
     };
 
     explicit AISystem(IRenderAdapter* renderer = nullptr);
@@ -68,6 +85,13 @@ public:
         float peakMs = 0.0f;
         bool budgetEnabled = true;
         size_t pathsPerFrame = 4;
+        size_t groups = 0;
+        size_t groupedAgents = 0;
+        uint64_t fieldBuilds = 0;
+        uint64_t fieldCellsVisited = 0;
+        uint64_t sharedPaths = 0;
+        uint64_t groupDetours = 0;
+        uint64_t avoidedMoves = 0;
     };
 
     void setEnabled(bool enabled) override;
@@ -77,13 +101,21 @@ public:
     // The grid describes flat XZ navigation for root entities.
     void configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance, size_t pathsPerFrame);
     void addAgent(World& world, EntityId entity, float speed,
-        AIAgent::Behaviour behaviour = AIAgent::Behaviour::Manual);
+        AIAgent::Behaviour behaviour = AIAgent::Behaviour::Manual, float radius = 0.24f);
     void removeAgent(World& world, EntityId entity);
     void addObstacle(World& world, EntityId entity);
     void removeObstacle(EntityId entity);
     bool tryMoveObstacle(World& world, EntityId entity, glm::vec3 position) const;
     bool setGoal(World& world, EntityId entity, glm::ivec2 goal);
     void clearGoal(World& world, EntityId entity);
+    GroupId createGroup(World& world, const std::vector<EntityId>& members);
+    bool removeGroup(World& world, GroupId group);
+    bool leaveGroup(World& world, EntityId entity);
+    bool setGroupGoal(World& world, GroupId group, glm::ivec2 goal, int arrivalRadius = 4);
+    bool setGroupDestination(World& world, GroupId group, glm::ivec2 minimum, glm::ivec2 maximum);
+    bool clearGroupGoal(World& world, GroupId group);
+    std::optional<GroupInfo> groupInfo(World& world, GroupId group) const;
+    std::vector<GroupId> groupIds() const;
     void setBudgetEnabled(bool enabled);
     const LodSettings& lodSettings() const { return m_lodSettings; }
     void setLodSettings(const LodSettings& settings);
@@ -114,6 +146,15 @@ private:
     bool perceive(World& world, std::vector<FrameAgent>& agents, float deltaTime);
     void decide(World& world);
     void act(const std::vector<FrameAgent>& agents, float deltaTime);
+    void pruneGroups(World& world);
+    void requestGroup(World& world, GroupId group, RequestPriority priority);
+    void cancelGroupRequest(GroupId group);
+    void buildGroup(World& world, GroupId group);
+    bool groupPath(GroupId group, glm::ivec2 start, glm::ivec2 goal, std::deque<glm::ivec2>& path) const;
+    bool detour(const FrameAgent& entry, const std::vector<FrameAgent>& agents);
+    bool cellAvailable(const FrameAgent& entry, glm::ivec2 cell, const std::vector<FrameAgent>& agents) const;
+    bool segmentAvailable(const FrameAgent& entry, glm::vec2 start, glm::vec2 end,
+        const std::vector<FrameAgent>& agents) const;
     void cancelRequest(EntityId entity);
     void request(EntityId entity, AIAgent::Navigation& agent, RequestPriority priority,
         bool keepCurrentLeg = false);
@@ -132,6 +173,21 @@ private:
         uint64_t version = 0;
         RequestPriority priority = RequestPriority::Normal;
         uint64_t sequence = 0; // global enqueue order: deterministic tie-break
+        GroupId group = InvalidGroup;
+    };
+
+    struct Group
+    {
+        std::vector<EntityId> members;
+        std::optional<glm::ivec2> minimum;
+        std::optional<glm::ivec2> maximum;
+        std::vector<int> distance;
+        std::vector<int> parent;
+        std::vector<int> roots;
+        uint64_t gridRevision = 0;
+        uint64_t requestVersion = 0;
+        bool waiting = false;
+        bool preserveSlots = false;
     };
 
     bool m_enabled = false;
@@ -144,6 +200,11 @@ private:
     std::vector<Request> m_pending;
     uint64_t m_sequence = 0;
     std::vector<bool> m_blocked;
+    std::map<GroupId, Group> m_groups;
+    GroupId m_nextGroupId = 1;
+    uint64_t m_gridRevision = 0;
+    uint64_t m_movementFrame = 0;
+    size_t m_remainingSearchBudget = 0;
     EntityId m_invalidObstacle = INVALID_ENTITY;
     IRenderAdapter* m_renderer = nullptr;
     DebugLayers m_debugLayers;

@@ -42,7 +42,11 @@ void Logger::log(LogLevel level, const std::string& message, int detailsLevel)
         auto now = std::chrono::system_clock::now();
         std::time_t t = std::chrono::system_clock::to_time_t(now);
         char timeStr[26];
+#ifdef _WIN32
         ctime_s(timeStr, sizeof(timeStr), &t);
+#else
+        ctime_r(&t, timeStr);
+#endif
         timeStr[24] = '\0';
 
         std::string formatted = "[" + std::string(timeStr) + "] [" + levelStr + "] " + message;

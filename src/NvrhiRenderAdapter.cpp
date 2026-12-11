@@ -1458,6 +1458,13 @@ void NvrhiRenderAdapter::renderInspector()
             if (ImGui::DragFloat("Speed", &speed, 0.05f) && std::isfinite(speed) && speed > 0.0f)
                 agent->speed = speed;
 
+            float radius = agent->radius;
+            if (ImGui::DragFloat("Agent radius", &radius, 0.01f, 0.01f, 0.49f, "%.2f", ImGuiSliderFlags_AlwaysClamp)
+                && std::isfinite(radius) && radius > 0.0f && radius < 0.5f)
+                agent->radius = radius;
+            if (agent->navigation().group)
+                ImGui::Text("Navigation group: %llu", static_cast<unsigned long long>(agent->navigation().group));
+
             ImGui::BeginDisabled(m_isPlaying);
             int behaviour = static_cast<int>(agent->behaviour);
             if (ImGui::Combo("Behaviour", &behaviour, "Manual\0Evacuation\0"))
@@ -1857,6 +1864,8 @@ void NvrhiRenderAdapter::renderAiDebug()
     ImGui::Checkbox("Perception (obstacles + agent cells)", &layers.perception);
     ImGui::Checkbox("States & goals", &layers.states);
     ImGui::Checkbox("Paths", &layers.paths);
+    ImGui::Checkbox("Groups & destination slots", &layers.groups);
+    ImGui::Checkbox("Shared flow fields", &layers.flowFields);
 
     ImGui::Separator();
     ImGui::Text("Legend (States & goals):");
@@ -1878,6 +1887,68 @@ void NvrhiRenderAdapter::renderAiDebug()
         stats.searchesByPriority[static_cast<size_t>(Priority::Blocked)],
         stats.searchesByPriority[static_cast<size_t>(Priority::Goal)],
         stats.searchesByPriority[static_cast<size_t>(Priority::Normal)]);
+    ImGui::Separator();
+    ImGui::Text("Groups %zu | Grouped agents %zu", stats.groups, stats.groupedAgents);
+    ImGui::Text("Field builds %llu | Shared routes %llu | Local detours %llu",
+        static_cast<unsigned long long>(stats.fieldBuilds),
+        static_cast<unsigned long long>(stats.sharedPaths),
+        static_cast<unsigned long long>(stats.groupDetours));
+    ImGui::Text("Visited field cells %llu | Avoided collisions %llu",
+        static_cast<unsigned long long>(stats.fieldCellsVisited),
+        static_cast<unsigned long long>(stats.avoidedMoves));
+    ImGui::BeginDisabled(!m_isPlaying);
+    if (ImGui::Button("Group all ungrouped agents"))
+    {
+        std::vector<EntityId> members;
+        const auto& agents = m_world->getComponentPool<AIAgent>();
+        for (size_t i = 0; i < agents.size(); ++i)
+            if (!agents.components()[i].navigation().group)
+                members.push_back(agents.entities()[i]);
+        if (!members.empty())
+            try
+            {
+                ai->createGroup(*m_world, members);
+            }
+            catch (const std::exception& error)
+            {
+                LOG_WARNING(error.what());
+            }
+    }
+    static int groupGoal[2] = {7, -6};
+    static int arrivalRadius = 4;
+    ImGui::InputInt2("Group goal XZ", groupGoal);
+    ImGui::SliderInt("Arrival radius", &arrivalRadius, 0, 15);
+    for (const auto id : ai->groupIds())
+    {
+        const auto info = ai->groupInfo(*m_world, id);
+        if (!info)
+            continue;
+        ImGui::PushID(std::to_string(id).c_str());
+        if (ImGui::TreeNode("Group", "Group %llu (%zu agents)", static_cast<unsigned long long>(id), info->members.size()))
+        {
+            ImGui::Text("Moving %zu | Arrived %zu | Failed %zu", info->moving, info->arrived, info->failed);
+            if (info->waiting)
+                ImGui::TextUnformatted("Waiting for a shared field");
+            if (ImGui::Button("Move to goal"))
+                try
+                {
+                    ai->setGroupGoal(*m_world, id, {groupGoal[0], groupGoal[1]}, arrivalRadius);
+                }
+                catch (const std::exception& error)
+                {
+                    LOG_WARNING(error.what());
+                }
+            ImGui::SameLine();
+            if (ImGui::Button("Stop group"))
+                ai->clearGroupGoal(*m_world, id);
+            ImGui::SameLine();
+            if (ImGui::Button("Disband group"))
+                ai->removeGroup(*m_world, id);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndDisabled();
     ImGui::TextDisabled("Layers draw only while the AI system is active (Play mode).");
 
     ImGui::End();
