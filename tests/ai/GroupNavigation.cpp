@@ -243,10 +243,10 @@ void crossingGroups()
     throw std::runtime_error("crossing groups did not arrive");
 }
 
-void evacuationScene()
+void evacuationScene(const char* scenePath, bool grouped)
 {
-    std::ifstream input("assets/scenes/ai_evacuation.json");
-    check(input.good(), "evacuation scene unavailable");
+    std::ifstream input(scenePath);
+    check(input.good(), std::string("evacuation scene unavailable: ") + scenePath);
     const auto scene = nlohmann::json::parse(input);
     World world;
     world.addSystem(std::make_unique<AISystem>());
@@ -263,6 +263,12 @@ void evacuationScene()
         Tag tag;
         tag.name = name;
         world.getComponentPool<Tag>().addComponent(entity, tag);
+        if (source.contains("camera"))
+        {
+            Camera camera;
+            camera.isActive = source.at("camera").at("is_active");
+            world.getComponentPool<Camera>().addComponent(entity, camera);
+        }
         if (name == "Evacuee")
         {
             ai.addAgent(world, entity, source.at("script").at("fields").at("speed"), AIAgent::Behaviour::Evacuation);
@@ -273,8 +279,8 @@ void evacuationScene()
     }
     EvacuationDemo demo;
     demo.start(world);
-    check(ai.groupIds().size() == 1 && members.size() == 50, "demo did not create its group");
-    const auto group = ai.groupIds().front();
+    const auto groups = ai.groupIds();
+    check(members.size() == 50 && groups.size() == (grouped ? 1u : 0u), "wrong evacuation navigation mode");
     auto& inputHandler = InputHandler::getInstance();
     const auto press = [&](KeyCode key)
     {
@@ -284,22 +290,62 @@ void evacuationScene()
         inputHandler.processKeyEvents({{key, false}});
         inputHandler.update();
     };
+    const auto awaitArrival = [&]
+    {
+        if (grouped)
+        {
+            runUntilArrived(world, ai, groups.front(), members, 9000);
+            return;
+        }
+
+        for (int frame = 0; frame < 9000; ++frame)
+        {
+            ai.update(world, 1.0f / 60.0f);
+            if (ai.stats().states[static_cast<size_t>(AISystem::State::Arrived)] == members.size())
+                return;
+        }
+        throw std::runtime_error("individual evacuation did not arrive");
+    };
     press(KeyCode::KEY_1);
+    ai.update(world, 0.0f);
+    check(ai.stats().firstQueued == (grouped ? 1u : members.size()), "wrong number of evacuation requests");
+    check(ai.stats().fieldBuilds == (grouped ? 1u : 0u), "wrong number of evacuation fields");
+    if (grouped)
+        for (const EntityId entity : members)
+        {
+            const auto& path = world.getComponent<AIAgent>(entity)->navigation().path;
+            size_t corridorCells = 0;
+            for (const auto cell : path)
+                if (cell.x == -4 || cell.x == -3)
+                {
+                    check(cell.y == 0, "group route bypassed the narrow passage");
+                    ++corridorCells;
+                }
+            check(corridorCells == 2, "group route did not go through the narrow passage");
+        }
     for (int frame = 0; frame < 15; ++frame)
     {
         ai.update(world, 1.0f / 60.0f);
-        separated(world, members);
+        if (grouped)
+            separated(world, members);
     }
+    if (grouped)
+        awaitArrival();
     press(KeyCode::KEY_G);
     check(world.getComponent<Transform>(wall)->position.z == -4.0f, "demo did not move its wall");
-    runUntilArrived(world, ai, group, members, 9000);
+    awaitArrival();
     press(KeyCode::KEY_2);
-    runUntilArrived(world, ai, group, members, 9000);
+    awaitArrival();
     press(KeyCode::KEY_3);
-    ai.update(world, 0.0f);
-    check(ai.groupInfo(world, group)->failed == 50, "sealed shelter was reachable");
+    for (size_t frame = 0; frame < members.size(); ++frame)
+    {
+        ai.update(world, 0.0f);
+        if (!ai.stats().pending)
+            break;
+    }
+    check(ai.stats().states[static_cast<size_t>(AISystem::State::Failed)] == members.size(), "sealed shelter was reachable");
     press(KeyCode::KEY_1);
-    runUntilArrived(world, ai, group, members, 9000);
+    awaitArrival();
 }
 
 void goalChangesAndLongFrames()
@@ -332,7 +378,8 @@ try
     disconnectedDestination();
     crossingGroups();
     goalChangesAndLongFrames();
-    evacuationScene();
+    evacuationScene("assets/scenes/ai_evacuation.json", true);
+    evacuationScene("assets/scenes/ai_evacuation_individual.json", false);
     std::puts("Group navigation checks passed");
     return 0;
 }

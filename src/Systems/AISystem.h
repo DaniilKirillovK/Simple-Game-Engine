@@ -35,7 +35,6 @@ public:
         bool waiting = false;
     };
 
-    // Общие радиусы и частоты для всех агентов мира сохраняются между запусками Play.
     struct LodSettings
     {
         bool enabled = true;
@@ -45,7 +44,6 @@ public:
         float farHz = 5.0f;
     };
 
-    // Processing order for queued navigation requests. Lower value = earlier.
     enum class RequestPriority : uint8_t
     {
         Blocked = 0, // the agent's route or start cell became blocked — it is stuck
@@ -54,7 +52,6 @@ public:
         Count = 3
     };
 
-    // Toggleable debug visualization layers: perception, states and paths.
     struct DebugLayers
     {
         bool navGrid = true;    // arena bounds + blocked navigation cells
@@ -76,8 +73,8 @@ public:
         std::array<unsigned, static_cast<size_t>(LodLevel::Count)> lodAgents{};
         size_t agentTicks = 0;
         size_t pending = 0;
-        uint64_t cancelled = 0;    // queued requests removed as stale before processing
-        uint64_t staleSkipped = 0; // entries invalid at processing time (defense in depth)
+        uint64_t cancelled = 0;
+        uint64_t staleSkipped = 0;
         size_t firstProcessed = 0;
         size_t firstQueued = 0;
         float firstSearchMs = 0.0f;
@@ -98,7 +95,6 @@ public:
     void stop(World& world);
     void update(World& world, float deltaTime) override;
 
-    // The grid describes flat XZ navigation for root entities.
     void configure(glm::ivec2 minimum, glm::ivec2 maximum, float clearance, size_t pathsPerFrame);
     void addAgent(World& world, EntityId entity, float speed,
         AIAgent::Behaviour behaviour = AIAgent::Behaviour::Manual, float radius = 0.24f);
@@ -126,16 +122,13 @@ public:
     static const char* resultName(PathResult result);
     static const char* priorityName(RequestPriority priority);
 
-    // Draws the toggleable debug layers. Called from the render phase AFTER the
-    // scene mesh pass so that depth testing keeps the overlay correctly
-    // occluded by world geometry (lines drawn during update get painted over).
     void debugDraw(World& world);
 
     DebugLayers& debugLayers() { return m_debugLayers; }
     const DebugLayers& debugLayers() const { return m_debugLayers; }
 
 private:
-    // Передаём компоненты из perceive в act, чтобы не искать их повторно в этом кадре.
+
     struct FrameAgent
     {
         EntityId entity;
@@ -165,14 +158,12 @@ private:
     glm::ivec2 cellAt(int index) const;
     std::optional<glm::ivec2> locate(glm::vec3 position) const;
 
-    // One queued path search. `version` must equal Navigation::requestVersion to
-    // be processed; otherwise the request was superseded and is cancelled.
     struct Request
     {
         EntityId entity = INVALID_ENTITY;
         uint64_t version = 0;
         RequestPriority priority = RequestPriority::Normal;
-        uint64_t sequence = 0; // global enqueue order: deterministic tie-break
+        uint64_t sequence = 0;
         GroupId group = InvalidGroup;
     };
 

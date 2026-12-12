@@ -3,7 +3,7 @@ import engine
 
 class EvacuationAgent(engine.Behaviour):
     editor_fields = {
-        "speed": {"type": "float", "label": "Movement speed", "default": 3.0},
+        "speed": {"type": "float", "label": "Movement speed", "default": 1.0},
     }
 
     def on_start(self):

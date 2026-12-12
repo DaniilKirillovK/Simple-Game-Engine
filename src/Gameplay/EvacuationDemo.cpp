@@ -12,24 +12,33 @@
 #include <iomanip>
 #include <sstream>
 
-namespace
-{
 constexpr const char* controls = "1 North field | 2 South field | 3 Sealed shelter | G Slide wall | B Budget | R Restart";
-}
 
 void EvacuationDemo::start(World& world)
 {
     const auto& tags = world.getComponentPool<Tag>();
     bool evacuationScene = false;
+    bool groupNavigation = false;
+    size_t shelterWallCount = 0;
     for (size_t i = 0; i < tags.size(); ++i)
     {
         const auto& name = tags.components()[i].name;
         const EntityId entity = tags.entities()[i];
         if (name == "Evacuation")
+        {
+            evacuationScene = true;
+            groupNavigation = true;
+        }
+        else if (name == "Evacuation Individual")
             evacuationScene = true;
         else if (name == "Sliding Wall")
             m_gate = entity;
         else if (name == "Sealed Shelter Wall")
+        {
+            ++shelterWallCount;
+            m_obstacles.push_back(entity);
+        }
+        else if (name == "Corridor Wall")
             m_obstacles.push_back(entity);
     }
     if (!evacuationScene)
@@ -42,7 +51,7 @@ void EvacuationDemo::start(World& world)
         if (agents.components()[i].behaviour == AIAgent::Behaviour::Evacuation)
             m_agents.push_back(agents.entities()[i]);
 
-    if (m_gate == INVALID_ENTITY || m_agents.size() != 50 || m_obstacles.size() != 4)
+    if (m_gate == INVALID_ENTITY || m_agents.size() != 50 || shelterWallCount != 4)
     {
         m_hud = {controls, "Evacuation requires 50 agents, a sliding wall and four shelter walls."};
         LOG_ERROR(m_hud.back());
@@ -54,10 +63,11 @@ void EvacuationDemo::start(World& world)
     std::sort(m_agents.begin(), m_agents.end());
     try
     {
-        ai.configure({-15, -11}, {15, 11}, 0.28f, 4);
+        ai.configure({-15, -11}, {15, 11}, 0.25f, 4);
         for (const EntityId obstacle : m_obstacles)
             ai.addObstacle(world, obstacle);
-        m_group = ai.createGroup(world, m_agents);
+        if (groupNavigation)
+            m_group = ai.createGroup(world, m_agents);
         m_ready = true;
     }
     catch (const std::exception& error)
@@ -95,9 +105,25 @@ void EvacuationDemo::selectDestination(World& world, AISystem& ai, int destinati
     ai.resetMeasurements();
     const glm::ivec2 minimum = destination == 3 ? glm::ivec2(12, 0) :
         glm::ivec2(5, destination == 1 ? -10 : 1);
-    const glm::ivec2 maximum = destination == 3 ? minimum : minimum + glm::ivec2(4, 9);
-    if (!ai.setGroupDestination(world, m_group, minimum, maximum))
-        LOG_WARNING("Evacuation group is unavailable");
+    if (m_group)
+    {
+        const glm::ivec2 maximum = destination == 3 ? minimum : minimum + glm::ivec2(4, 9);
+        if (!ai.setGroupDestination(world, m_group, minimum, maximum))
+            LOG_WARNING("Evacuation group is unavailable");
+        return;
+    }
+
+    for (size_t index = 0; index < m_agents.size(); ++index)
+    {
+        const EntityId entity = m_agents[index];
+        const auto* agent = world.getComponent<AIAgent>(entity);
+        if (!agent || agent->behaviour != AIAgent::Behaviour::Evacuation)
+            continue;
+        const glm::ivec2 goal = destination == 3 ? minimum :
+            minimum + glm::ivec2(static_cast<int>(index / 10), static_cast<int>(index % 10));
+        if (!ai.setGoal(world, entity, goal))
+            LOG_WARNING("Could not set a route for evacuation agent " + std::to_string(entity));
+    }
 }
 
 void EvacuationDemo::refreshHud(World& world, const AISystem& ai)
@@ -155,11 +181,19 @@ void EvacuationDemo::refreshHud(World& world, const AISystem& ai)
         LOG_WARNING("Evacuation navigation: " + failure);
         m_lastFailure = failure;
     }
-    std::ostringstream groupMetrics;
-    groupMetrics << "Group " << m_group << " | Fields " << stats.fieldBuilds
-        << " | Shared routes " << stats.sharedPaths << " | Local detours " << stats.groupDetours
-        << " | Avoided collisions " << stats.avoidedMoves;
-    m_hud = {controls, status.str(), metrics.str(), groupMetrics.str()};
+    m_hud = {controls, status.str(), metrics.str()};
+    if (m_group)
+    {
+        std::ostringstream groupMetrics;
+        groupMetrics << "Group " << m_group << " | Fields " << stats.fieldBuilds
+            << " | Shared routes " << stats.sharedPaths << " | Local detours " << stats.groupDetours
+            << " | Avoided collisions " << stats.avoidedMoves;
+        m_hud.push_back(groupMetrics.str());
+    }
+    else
+    {
+        m_hud.push_back("Individual navigation | A* per agent");
+    }
     if (!m_notice.empty())
         m_hud.push_back(m_notice);
     if (!failure.empty())

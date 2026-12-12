@@ -1865,7 +1865,11 @@ void NvrhiRenderAdapter::renderAiDebug()
     ImGui::Checkbox("States & goals", &layers.states);
     ImGui::Checkbox("Paths", &layers.paths);
     ImGui::Checkbox("Groups & destination slots", &layers.groups);
-    ImGui::Checkbox("Shared flow fields", &layers.flowFields);
+    ImGui::Checkbox("BFS tree (shared flow field)", &layers.flowFields);
+    if (layers.flowFields)
+        ImGui::TextDisabled("Arrows point to parents. Gold spheres mark roots.");
+    if (layers.paths && layers.flowFields)
+        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.75f, 1.0f), "Pink path segments are outside the tree.");
 
     ImGui::Separator();
     ImGui::Text("Legend (States & goals):");

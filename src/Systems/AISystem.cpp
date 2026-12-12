@@ -315,9 +315,6 @@ const char* AISystem::priorityName(RequestPriority priority)
 
 void AISystem::request(EntityId entity, AIAgent::Navigation& agent, RequestPriority priority, bool keepCurrentLeg)
 {
-    // Every new request supersedes the previous one: bump the version so that
-    // any older queue entry becomes stale, then remove that entry eagerly —
-    // stale requests must not consume the per-frame search budget.
     ++agent.requestVersion;
     for (auto it = m_pending.begin(); it != m_pending.end(); ++it)
     {
@@ -337,7 +334,6 @@ void AISystem::request(EntityId entity, AIAgent::Navigation& agent, RequestPrior
     m_pending.push_back({entity, agent.requestVersion, priority, m_sequence++});
     agent.lastResult.reset();
     agent.state = State::Waiting;
-    // Сбрасываем остаток времени старого маршрута при запросе нового.
     agent.pendingMovementSeconds = 0.0f;
     agent.wake = true;
 }
@@ -413,7 +409,7 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
             continue;
         }
         const glm::vec2 xz(transform->position.x, transform->position.z);
-        // Без активной камеры или при выключенном LOD обновляем всех каждый кадр.
+
         LodLevel level = LodLevel::Near;
         if (camera)
         {
@@ -425,7 +421,7 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
         agent.lod = level;
         ++m_stats.lodAgents[static_cast<size_t>(level)];
         agents.push_back({entity, component, *transform, tickDue});
-        // После телепорта проверяем маршрут сразу, даже между тиками агента.
+
         if (!tickDue && agent.lastPosition && *agent.lastPosition == xz)
             continue;
         std::optional<glm::vec2> position;
@@ -444,6 +440,7 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
         }
         agent.lastPosition = position;
     }
+
     // ECS destruction may remove a queued component between updates: drop the
     // entry, it is stale. A version mismatch is handled at processing time.
     const auto isStale = [&](const Request& queued)
@@ -488,6 +485,7 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
             it = m_obstacles.erase(it);
         }
     }
+
     m_invalidObstacle = INVALID_ENTITY;
     if (blocked != m_blocked)
     {
@@ -504,7 +502,7 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
             if (entry.second.minimum)
                 requestGroup(world, entry.first, hadGrid ? RequestPriority::Blocked : RequestPriority::Normal);
         const auto isBlocked = [this](glm::ivec2 cell) { return m_blocked[index(cell)]; };
-        // Проверяем путь даже у дальних агентов, если стена перекрыла проход.
+
         for (const auto& entry : agents)
         {
             const EntityId entity = entry.entity;
@@ -524,8 +522,6 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
 
             const auto cell = locate(entry.transform.position);
             const bool startFree = cell && !isBlocked(*cell);
-            // While moving between centers, the current cell is part of the swept leg
-            // even though the path deque already contains only future waypoints.
             if (agent.state == State::Waiting)
             {
                 if (!startFree || (!agent.path.empty() && isBlocked(agent.path.front())))
@@ -539,7 +535,6 @@ bool AISystem::perceive(World& world, std::vector<FrameAgent>& agents, float del
             else if (!startFree || std::any_of(agent.path.begin(), agent.path.end(), isBlocked))
             {
                 const bool keepCurrentLeg = startFree && !agent.path.empty() && !isBlocked(agent.path.front());
-                // The agent is stuck on its route: process it ahead of routine work.
                 request(entity, agent, RequestPriority::Blocked, keepCurrentLeg);
             }
         }
@@ -619,8 +614,6 @@ void AISystem::decide(World& world)
     size_t processed = 0;
     while (processed < budget && !m_pending.empty())
     {
-        // Highest priority first (Blocked < Goal < Normal); equal priorities
-        // keep enqueue order, so the drain stays deterministic.
         size_t best = 0;
         for (size_t i = 1; i < m_pending.size(); ++i)
         {
@@ -647,13 +640,13 @@ void AISystem::decide(World& world)
             continue;
         }
         auto* component = world.getComponent<AIAgent>(queued.entity);
-        // Lazy cancellation: an entry superseded between enqueue and processing
-        // must not consume the search budget.
+
         if (!component)
         {
             ++m_stats.staleSkipped;
             continue;
         }
+
         auto& agent = component->m_navigation;
         if (!agent.goal || agent.state != State::Waiting || agent.requestVersion != queued.version)
         {
@@ -672,7 +665,7 @@ void AISystem::decide(World& world)
         ++m_stats.results[static_cast<size_t>(result)];
         ++m_stats.searchesByPriority[static_cast<size_t>(queued.priority)];
         agent.state = result == PathResult::Found ? State::Moving : State::Failed;
-        // Начинаем шаг по новому пути в этом кадре, исключая время ожидания в очереди.
+
         agent.pendingMovementSeconds = 0.0f;
         agent.wake = true;
     }
@@ -849,7 +842,6 @@ void AISystem::debugDraw(World& world)
             color);
     };
 
-    // Layer 1: navigation grid — arena bounds and blocked cells.
     if (m_debugLayers.navGrid)
     {
         m_renderer->drawDebugAABB(
@@ -863,8 +855,6 @@ void AISystem::debugDraw(World& world)
         }
     }
 
-    // Layer 2: perception — what each obstacle contributes to the grid
-    // (rasterization includes the clearance padding) and every agent's start cell.
     if (m_debugLayers.perception)
     {
         std::vector<bool> footprint(index(m_maximum) + 1);
@@ -910,7 +900,6 @@ void AISystem::debugDraw(World& world)
             continue;
         const auto& agent = components.components()[i].navigation();
 
-        // Layer 3: state marker above the agent and its goal cell.
         if (m_debugLayers.states)
         {
             m_renderer->drawDebugSphere(
@@ -920,7 +909,6 @@ void AISystem::debugDraw(World& world)
                 drawCell(*agent.goal, 0.19f, 0.24f, glm::vec4(0.2f, 0.95f, 0.4f, 0.9f));
         }
 
-        // Layer 4: remaining route as a polyline from the current position.
         if (m_debugLayers.paths && !agent.path.empty())
         {
             constexpr float pathY = 0.26f;
@@ -928,16 +916,30 @@ void AISystem::debugDraw(World& world)
             const float hue = static_cast<float>((agent.group * 47) % 100) / 100.0f;
             const glm::vec4 color = agent.group ? glm::vec4(0.3f + hue * 0.6f, 0.85f - hue * 0.35f, 0.9f, 0.9f)
                 : glm::vec4(0.5f, 0.85f, 1.0f, 0.9f);
+            const Group* tree = nullptr;
+            if (m_debugLayers.flowFields && agent.group)
+            {
+                const auto group = m_groups.find(agent.group);
+                if (group != m_groups.end() && !group->second.waiting
+                    && group->second.gridRevision == m_gridRevision && !group->second.parent.empty())
+                    tree = &group->second;
+            }
+            auto previousCell = tree ? locate(transform->position) : std::nullopt;
             for (const glm::ivec2 waypoint : agent.path)
             {
                 const glm::vec3 point(waypoint.x, pathY, waypoint.y);
-                m_renderer->drawDebugLine(previous, point, color);
+                glm::vec4 segmentColor = color;
+                if (tree && previousCell && *previousCell != waypoint
+                    && contains(*previousCell) && contains(waypoint))
+                {
+                    const int from = index(*previousCell);
+                    const int to = index(waypoint);
+                    if (tree->parent[from] != to && tree->parent[to] != from)
+                        segmentColor = glm::vec4(1.0f, 0.35f, 0.75f, 1.0f);
+                }
+                m_renderer->drawDebugLine(previous, point, segmentColor);
                 previous = point;
-            }
-            if (agent.goal)
-            {
-                const glm::vec3 goal(agent.goal->x, pathY, agent.goal->y);
-                m_renderer->drawDebugLine(previous, goal, color);
+                previousCell = waypoint;
             }
         }
     }
@@ -965,22 +967,37 @@ void AISystem::debugDraw(World& world)
                 }
         }
         if (m_debugLayers.flowFields && !group.waiting && group.gridRevision == m_gridRevision)
+        {
+            constexpr float treeY = 0.52f;
+            const glm::vec4 branchColor(0.95f, 0.72f - hue * 0.24f, 0.2f + hue * 0.45f, 0.9f);
             for (size_t i = 0; i < group.parent.size(); ++i)
             {
-                if (group.parent[i] < 0)
+                const int cellIndex = static_cast<int>(i);
+                const glm::vec2 child(cellAt(cellIndex));
+                const int parentIndex = group.parent[i];
+                if (parentIndex < 0)
+                {
+                    if (group.roots[i] == cellIndex)
+                    {
+                        const glm::vec4 rootColor(1.0f, 0.9f, 0.25f, 1.0f);
+                        m_renderer->drawDebugLine({child.x, treeY, child.y}, {child.x, 1.05f, child.y}, rootColor);
+                        m_renderer->drawDebugSphere({child.x, 1.05f, child.y}, 0.2f, rootColor, 12);
+                    }
                     continue;
-                const auto cell = cellAt(static_cast<int>(i));
-                const glm::vec2 direction = glm::normalize(glm::vec2(cellAt(group.parent[i]) - cell));
+                }
+
+                const glm::vec2 parent(cellAt(parentIndex));
+                const glm::vec2 direction = parent - child;
                 const glm::vec2 side(-direction.y, direction.x);
-                const glm::vec2 tip = glm::vec2(cell) + direction * 0.3f;
-                const glm::vec2 tail = glm::vec2(cell) - direction * 0.2f;
-                m_renderer->drawDebugLine({tail.x, 0.4f, tail.y}, {tip.x, 0.4f, tip.y}, color);
+                const glm::vec2 tip = child + direction * 0.7f;
+                m_renderer->drawDebugLine({child.x, treeY, child.y}, {parent.x, treeY, parent.y}, branchColor);
                 for (const float sign : {-1.0f, 1.0f})
                 {
                     const auto wing = tip - direction * 0.14f + side * (0.1f * sign);
-                    m_renderer->drawDebugLine({tip.x, 0.4f, tip.y}, {wing.x, 0.4f, wing.y}, color);
+                    m_renderer->drawDebugLine({tip.x, treeY, tip.y}, {wing.x, treeY, wing.y}, branchColor);
                 }
             }
+        }
     }
 
     m_renderer->endDebugDraw();
