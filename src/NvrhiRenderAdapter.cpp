@@ -1,4 +1,5 @@
 #include "NvrhiRenderAdapter.h"
+#include "CrashReporter.h"
 #include "Gameplay/EvacuationDemo.h"
 #include "Components/AIAgent.h"
 #include "Systems/AISystem.h"
@@ -2065,6 +2066,14 @@ void NvrhiRenderAdapter::renderMainMenuBar()
             ImGui::MenuItem("Asset Browser", nullptr, &m_showAssetBrowser);
             ImGui::MenuItem("Prefabs", nullptr, &m_showPrefabs);
 
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Crash test"))
+        {
+            ImGui::TextDisabled("Ends the process and saves a crash report");
+            if (ImGui::MenuItem("Integer divide by zero")) CrashReporter::divideByZero();
+            if (ImGui::MenuItem("Access violation")) CrashReporter::accessViolation();
             ImGui::EndMenu();
         }
 

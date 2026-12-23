@@ -29,7 +29,8 @@ set(SPIRV_REFLECT_STATIC_LIB ON)
 set(SPIRV_REFLECT_INSTALL OFF)
 FetchContent_Declare(spirv_reflect
     GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Reflect.git
-    GIT_TAG 62ca825c692334ed758027b908c5aafbbc76243f)
+    GIT_TAG 62ca825c692334ed758027b908c5aafbbc76243f
+    GIT_SUBMODULES "")
 FetchContent_MakeAvailable(spirv_reflect)
 
 add_library(engine_device STATIC

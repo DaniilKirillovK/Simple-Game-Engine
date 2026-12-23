@@ -1,0 +1,54 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main, lab5-release]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    env:
+      BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      BUILD_DIR: out/build/x64-relwithdebinfo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build with MSVC and Ninja
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $sha = git rev-parse HEAD
+          if ($sha -ne $env:GITHUB_SHA) { throw "Checkout does not match the push" }
+          cmake --preset x64-relwithdebinfo "-DENGINE_BUILD_ID=$env:BUILD_ID" "-DENGINE_COMMIT_SHA=$sha"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build $env:BUILD_DIR --target GameEngine --parallel 4
+
+      - name: Package scene and symbols
+        shell: pwsh
+        run: ./scripts/package_release.ps1
+
+      - name: Publish both archives
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $notes = @"
+          buildId=$env:BUILD_ID
+
+          SHA=$env:GITHUB_SHA
+
+          [Actions]($url/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT) · [Инструкция]($url/blob/$env:GITHUB_SHA/CRASH_REPORTS.md)
+          "@
+          gh release create $env:GITHUB_REF_NAME --verify-tag --title "GameEngine $env:GITHUB_REF_NAME" --notes $notes `
+            "$env:BUILD_DIR/packages/GameEngine-win64.zip" "$env:BUILD_DIR/packages/GameEngine-symbols.zip"

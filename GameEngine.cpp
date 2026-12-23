@@ -1,11 +1,13 @@
 #include "GameEngine.h"
 #include "src/Application.h"
+#include "src/CrashReporter.h"
 #include "src/RenderTest.h"
 #include <filesystem>
 
 int main(int argc, char** argv) try
 {
     Logger::setLogFile("engine.log");
+    CrashReporter::initialize();
 
     LOG_INFO("Starting engine...");
 
@@ -50,16 +52,27 @@ int main(int argc, char** argv) try
         return runRenderTest(api, goldenDir, updateReference);
     }
 
-    const std::string backend = argc == 1 ? "--d3d12" : argv[1];
-    if (argc > 3 || (argc == 3 && std::string(argv[2]) != "--verify") || (backend != "--d3d12" && backend != "--vulkan"))
+    const bool crashTest = argc == 3 && std::string(argv[1]) == "--crash-test";
+    const bool verify = argc == 3 && std::string(argv[2]) == "--verify";
+    const std::string backend = argc == 1 || crashTest ? "--d3d12" : argv[1];
+    if (argc > 3 || (argc == 3 && !crashTest && !verify) || (backend != "--d3d12" && backend != "--vulkan"))
     {
         LOG_ERROR("Usage: GameEngine [--d3d12 | --vulkan] [--verify]");
         return 2;
     }
     Application app;
-    if (!app.initialize(1920, 1080, backend == "--vulkan", argc == 3))
+    if (!app.initialize(1920, 1080, backend == "--vulkan", verify))
     {
         return -1;
+    }
+
+    if (crashTest)
+    {
+        const std::string action = argv[2];
+        if (action == "divide") CrashReporter::divideByZero();
+        else if (action == "access") CrashReporter::accessViolation();
+        else LOG_ERROR("Usage: GameEngine --crash-test divide|access");
+        return 2;
     }
 
     app.run();
