@@ -1,6 +1,16 @@
-name: Windows build
+name: Windows build and release
 
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Версия релиза (например, 0.1.1 или v0.1.1)'
+        type: string
+        required: true
+      dry_run:
+        description: 'Только проверка сборки и упаковки без создания тега и релиза'
+        type: boolean
+        default: false
   push:
     branches: [main, lab5-release]
     tags: ['v*']
@@ -17,6 +27,24 @@ jobs:
       BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       BUILD_DIR: out/build/x64-relwithdebinfo
     steps:
+      - name: Check release version
+        if: github.event_name == 'workflow_dispatch'
+        id: version
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:VERSION.Trim()
+          if ($version -cnotmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw "Expected a version like 0.1.1 or v0.1.1"
+          }
+          $tag = "v" + $version.TrimStart('v')
+          $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($refs -ccontains "refs/tags/$tag") { throw "Tag $tag already exists" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -37,11 +65,19 @@ jobs:
         run: ./scripts/package_release.ps1
 
       - name: Publish both archives
-        if: github.ref_type == 'tag'
+        if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag || github.ref_name }}
         run: |
+          $tag = $env:RELEASE_TAG
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            # Create the tag only after packaging. A concurrent release cannot move it.
+            gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" `
+              -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --silent
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
           $notes = @"
           buildId=$env:BUILD_ID
@@ -50,5 +86,5 @@ jobs:
 
           [Actions]($url/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT) · [Инструкция]($url/blob/$env:GITHUB_SHA/CRASH_REPORTS.md)
           "@
-          gh release create $env:GITHUB_REF_NAME --verify-tag --title "GameEngine $env:GITHUB_REF_NAME" --notes $notes `
+          gh release create $tag --verify-tag --title "GameEngine $tag" --notes $notes `
             "$env:BUILD_DIR/packages/GameEngine-win64.zip" "$env:BUILD_DIR/packages/GameEngine-symbols.zip"
