@@ -71,7 +71,8 @@ int main(int argc, char** argv) try
         const std::string action = argv[2];
         if (action == "divide") CrashReporter::divideByZero();
         else if (action == "access") CrashReporter::accessViolation();
-        else LOG_ERROR("Usage: GameEngine --crash-test divide|access");
+        else if (action == "assert") CrashReporter::assertionFailure();
+        else LOG_ERROR("Usage: GameEngine --crash-test divide|access|assert");
         return 2;
     }
 

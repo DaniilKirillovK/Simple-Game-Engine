@@ -85,3 +85,10 @@ __declspec(noinline) void CrashReporter::accessViolation()
     volatile int* volatile address = nullptr;
     *address = 42;
 }
+
+__declspec(noinline) void CrashReporter::assertionFailure()
+{
+    LOG_INFO("Crash test: Assertion failure");
+    // Standard assert is disabled in RelWithDebInfo.
+    RaiseException(STATUS_ASSERTION_FAILURE, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+}

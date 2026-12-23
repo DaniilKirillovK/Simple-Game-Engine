@@ -17,7 +17,7 @@ jobs:
       BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       BUILD_DIR: out/build/x64-relwithdebinfo
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 

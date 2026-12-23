@@ -2074,6 +2074,7 @@ void NvrhiRenderAdapter::renderMainMenuBar()
             ImGui::TextDisabled("Ends the process and saves a crash report");
             if (ImGui::MenuItem("Integer divide by zero")) CrashReporter::divideByZero();
             if (ImGui::MenuItem("Access violation")) CrashReporter::accessViolation();
+            if (ImGui::MenuItem("Assertion failure")) CrashReporter::assertionFailure();
             ImGui::EndMenu();
         }
 

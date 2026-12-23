@@ -15,12 +15,15 @@
 | --- | --- | --- |
 | Integer divide by zero | `.\GameEngine.exe --crash-test divide` | `0xC0000094` |
 | Access violation | `.\GameEngine.exe --crash-test access` | `0xC0000005` |
+| Assertion failure (с v0.5.1) | `.\GameEngine.exe --crash-test assert` | `0xC0000420` |
 
 Дождитесь завершения процесса. Рядом с EXE откройте `CrashReports\<reportId>\`. Передайте разработчику **всю папку** по закрытому каналу. Дамп может содержать данные из памяти процесса.
 
 - `crash.dmp` содержит контекст исключения и потока.
 - `engine.log` хранит журнал этого запуска, включая сцену и последнее действие.
 - `report.txt` содержит идентификаторы отчёта и сборки, время UTC, SHA, код исключения и номер потока. Нулевые `dumpError` и `logError` означают успешную запись.
+
+Для показа сначала проверьте штатный выход в [v0.5.1](https://github.com/DaniilKirillovK/Simple-Game-Engine/releases/tag/v0.5.1). Затем дважды вызовите один и тот же сбой в [v0.5.0](https://github.com/DaniilKirillovK/Simple-Game-Engine/releases/tag/v0.5.0). Для обоих дампов используйте EXE и PDB от v0.5.0.
 
 ## Как найти строку сбоя
 
