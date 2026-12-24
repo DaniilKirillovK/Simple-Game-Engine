@@ -188,7 +188,7 @@ EntityId PrefabLibrary::instantiate(World& world, const std::string& name, const
 
 	try
 	{
-		SceneSerializer::deserializeEntity(m_renderAdapter, world, entity, prefab->entity, {});
+		SceneSerializer::deserializeEntity(&m_renderAdapter, world, entity, prefab->entity, {});
 	}
 	catch (const std::exception& e)
 	{
