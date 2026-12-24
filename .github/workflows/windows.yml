@@ -64,9 +64,9 @@ jobs:
         shell: pwsh
         run: ./scripts/package_release.ps1
 
-      - name: Test evacuation from the release ZIP
+      - name: Smoke test release package
         shell: pwsh
-        run: ./scripts/test_release.ps1
+        run: ./scripts/smoke_test.ps1 -ZipPath "$env:BUILD_DIR/packages/GameEngine-win64.zip"
 
       - name: Publish both archives
         if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
