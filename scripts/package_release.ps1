@@ -1,8 +1,13 @@
-param(
+﻿param(
     [string]$BuildDir = "$PSScriptRoot/../out/build/x64-relwithdebinfo"
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 does not load the compression assemblies by default
+# (pwsh 7 does). ZipArchive lives in System.IO.Compression, the entry helpers
+# in System.IO.Compression.FileSystem.
+try { Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop } catch { }
+try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
 $build = (Resolve-Path -LiteralPath $BuildDir).Path
 $output = Join-Path $build "packages"
 $metadata = Get-Content -LiteralPath "$build/build.txt" -Raw | ConvertFrom-StringData
@@ -27,16 +32,25 @@ $symbols = @("GameEngine.pdb", "build.txt")
 function New-EngineArchive([string]$Name, [string[]]$Files) {
     $path = Join-Path $output $Name
     $stream = [IO.File]::Create($path)
-    $zip = [IO.Compression.ZipArchive]::new($stream, "Create")
+    # New-Object resolves the type at runtime: Windows PowerShell 5.1 resolves
+    # type literals at parse time, before the Add-Type above could run.
+    $zip = New-Object System.IO.Compression.ZipArchive -ArgumentList @($stream, "Create")
     try {
         foreach ($file in $Files) {
             $source = Join-Path $build $file
             if ((Get-Item -LiteralPath $source).Length -eq 0) { throw "Empty file: $source" }
-            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $source, $file) | Out-Null
+            $entry = $zip.CreateEntry($file.Replace('\', '/'))
+            $entryStream = $entry.Open()
+            try {
+                $fileStream = [IO.File]::OpenRead($source)
+                try { $fileStream.CopyTo($entryStream) } finally { $fileStream.Dispose() }
+            }
+            finally { $entryStream.Dispose() }
         }
     }
     finally {
         $zip.Dispose()
+        $stream.Dispose()
     }
 }
 
