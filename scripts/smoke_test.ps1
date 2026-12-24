@@ -65,20 +65,25 @@ function Read-SharedText([string]$Path)
     }
 }
 
-function Show-LogTail([string]$Path, [int]$Lines = 25)
+function Show-EngineLog([string]$Path, [int]$MaxLines = 200)
 {
     $text = Read-SharedText $Path
-    if (-not $text) { return }
+    if (-not $text)
+    {
+        Write-Host "--- engine.log не найден: $Path ---"
+        return
+    }
 
-    Write-Host "--- engine.log (последние $Lines строк) ---"
-    ($text -split "\r?\n" | Where-Object { $_ -ne "" } | Select-Object -Last $Lines) |
-        ForEach-Object { Write-Host "  $_" }
+    $lines = @($text -split "\r?\n" | Where-Object { $_ -ne "" })
+    Write-Host "--- engine.log ($($lines.Count) строк) ---"
+    $lines | Select-Object -Last $MaxLines | ForEach-Object { Write-Host "  $_" }
 }
 
 $exitCode = 1
 $tempDir = $null
 $packageDir = $null
 $proc = $null
+$failedLogCopy = $null
 
 try
 {
@@ -87,6 +92,8 @@ try
         throw "Архив не найден: $ZipPath (сначала выполните scripts/package_release.ps1)"
     }
     $zip = (Resolve-Path -LiteralPath $ZipPath).Path
+    $failedLogCopy = Join-Path (Split-Path -Parent $zip) "smoke-failed-engine.log"
+    Remove-Item -LiteralPath $failedLogCopy -Force -ErrorAction SilentlyContinue
 
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/')
     $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..")).TrimEnd('\', '/')
@@ -128,9 +135,17 @@ try
         $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
         [Environment]::SetEnvironmentVariable($name, $null, "Process")
     }
+    $logPath = Join-Path $packageDir "engine.log"
+    $crashDir = Join-Path $packageDir "CrashReports"
+
+    # Явный ProcessStartInfo: рабочий каталог движка должен совпадать с распакованным пакетом.
+    $startInfo = [Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = Join-Path $packageDir "GameEngine.exe"
+    $startInfo.WorkingDirectory = $packageDir
+    $startInfo.UseShellExecute = $false
     try
     {
-        $proc = Start-Process -FilePath (Join-Path $packageDir "GameEngine.exe") -WorkingDirectory $packageDir -NoNewWindow -PassThru
+        $proc = [Diagnostics.Process]::Start($startInfo)
     }
     finally
     {
@@ -141,11 +156,25 @@ try
     }
     if (-not $proc) { throw "Не удалось запустить GameEngine.exe" }
 
-    # Start-Process не кэширует хэндл процесса: без него ExitCode после выхода остаётся пустым.
+    # Хэндл нужен, чтобы после выхода процесса прочитать его код возврата.
     try { $null = $proc.Handle } catch { }
 
-    $logPath = Join-Path $packageDir "engine.log"
-    $crashDir = Join-Path $packageDir "CrashReports"
+    # engine.log создаётся первым же действием main(), поэтому его отсутствие означает запуск не из пакета.
+    $logDeadline = (Get-Date).AddSeconds(30)
+    while (-not (Test-Path -LiteralPath $logPath -PathType Leaf))
+    {
+        if ($proc.HasExited)
+        {
+            throw ("Движок завершился до создания engine.log, код 0x{0:X8}" -f $proc.ExitCode)
+        }
+        if ((Get-Date) -ge $logDeadline)
+        {
+            throw "Журнал engine.log не появился в распакованной папке: движок запущен не из пакета (ожидался $logPath)"
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    Write-Host "Журнал запуска: $logPath"
+
     $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
     while ($true)
     {
@@ -158,10 +187,15 @@ try
             throw "Во время запуска появился CrashReports"
         }
         $log = Read-SharedText $logPath
-        if ($log.Contains($sceneLoadedLine) -and $log.Contains($mainLoopLine)) { break }
+        $sceneSeen = $log.Contains($sceneLoadedLine)
+        $loopSeen = $log.Contains($mainLoopLine)
+        if ($sceneSeen -and $loopSeen) { break }
         if ((Get-Date) -ge $deadline)
         {
-            throw "Движок не загрузил сцену за $StartupTimeoutSeconds с"
+            $missingMarkers = @()
+            if (-not $sceneSeen) { $missingMarkers += "'$sceneLoadedLine'" }
+            if (-not $loopSeen) { $missingMarkers += "'$mainLoopLine'" }
+            throw ("Движок не загрузил сцену за $StartupTimeoutSeconds с: в engine.log нет " + ($missingMarkers -join " и "))
         }
         Start-Sleep -Milliseconds 500
     }
@@ -231,7 +265,17 @@ catch
     Write-Host "SMOKE TEST FAILED: $($_.Exception.Message)" -ForegroundColor Red
     if ($packageDir -and (Test-Path -LiteralPath $packageDir))
     {
-        Show-LogTail (Join-Path $packageDir "engine.log")
+        $logPath = Join-Path $packageDir "engine.log"
+        Show-EngineLog $logPath
+        if ($failedLogCopy -and (Test-Path -LiteralPath $logPath -PathType Leaf))
+        {
+            try
+            {
+                Copy-Item -LiteralPath $logPath -Destination $failedLogCopy -Force
+                Write-Host "Копия журнала для разбора: $failedLogCopy"
+            }
+            catch { }
+        }
         $crashDir = Join-Path $packageDir "CrashReports"
         if (Test-Path -LiteralPath $crashDir)
         {
