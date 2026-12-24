@@ -52,7 +52,7 @@ set(ENGINE_BUILD_ID "local" CACHE STRING "Build identifier used in crash reports
 set(ENGINE_COMMIT_SHA "unknown" CACHE STRING "Source revision of this build")
 configure_file(cmake/build.txt.in build.txt @ONLY)
 target_compile_definitions(${PROJECT_NAME} PRIVATE TRACY_ENABLE TRACY_NO_CRASH_HANDLER)
-target_sources(${PROJECT_NAME} PRIVATE src/CrashReporter.cpp)
+target_sources(${PROJECT_NAME} PRIVATE src/CrashReporter.cpp src/ReleaseTest.cpp)
 set_source_files_properties(src/CrashReporter.cpp PROPERTIES COMPILE_DEFINITIONS
     "ENGINE_BUILD_ID=\"${ENGINE_BUILD_ID}\";ENGINE_COMMIT_SHA=\"${ENGINE_COMMIT_SHA}\"")
 target_sources(${PROJECT_NAME} PRIVATE src/ShaderReflection.cpp)

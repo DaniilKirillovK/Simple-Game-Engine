@@ -17,6 +17,7 @@ public:
     ~Application();
     bool initialize(int width, int height, bool vulkan, bool verify);
     void run();
+    int runReleaseTest();
     void shutdown();
 
 private:

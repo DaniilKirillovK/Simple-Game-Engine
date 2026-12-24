@@ -38,6 +38,11 @@ bool SceneSerializer::saveScene(World& world, const std::string& filepath)
 
 bool SceneSerializer::loadScene(IRenderAdapter& renderAdapter, World& world, const std::string& filepath)
 {
+    return loadScene(&renderAdapter, world, filepath);
+}
+
+bool SceneSerializer::loadScene(IRenderAdapter* renderAdapter, World& world, const std::string& filepath)
+{
     ZoneScopedN("SceneSerializer::loadScene");
     ZoneText(filepath.c_str(), filepath.size());
 
@@ -145,7 +150,7 @@ nlohmann::json SceneSerializer::serializeEntity(World& world, EntityId e)
     return ej;
 }
 
-void SceneSerializer::deserializeWorld(IRenderAdapter& renderAdapter, World& world, const nlohmann::json& j)
+void SceneSerializer::deserializeWorld(IRenderAdapter* renderAdapter, World& world, const nlohmann::json& j)
 {
     ZoneScopedN("SceneSerializer::deserializeWorld");
 
@@ -222,7 +227,7 @@ void SceneSerializer::deserializeWorld(IRenderAdapter& renderAdapter, World& wor
 }
 
 void SceneSerializer::deserializeEntity(
-    IRenderAdapter& renderAdapter,
+    IRenderAdapter* renderAdapter,
     World& world,
     EntityId entity,
     const nlohmann::json& ej,
@@ -247,7 +252,8 @@ void SceneSerializer::deserializeEntity(
     apply("transform", &deserializeTransform, Transform{});
     apply("tag", &deserializeTag, Tag{});
     apply("light", &deserializeLight, Light{});
-    apply("mesh_renderer", [&](MeshRenderer& m, const nlohmann::json& mj) { deserializeMeshRenderer(renderAdapter, m, mj); }, MeshRenderer{});
+    if (renderAdapter)
+        apply("mesh_renderer", [&](MeshRenderer& m, const nlohmann::json& mj) { deserializeMeshRenderer(*renderAdapter, m, mj); }, MeshRenderer{});
     apply("rigidbody", &deserializeRigidbody, Rigidbody{});
     apply("collider", &deserializeCollider, Collider{});
     apply("hierarchy", &deserializeHierarchy, Hierarchy{});

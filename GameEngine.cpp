@@ -52,12 +52,18 @@ int main(int argc, char** argv) try
         return runRenderTest(api, goldenDir, updateReference);
     }
 
+    if (argc == 2 && std::string(argv[1]) == "--release-test")
+    {
+        Application app;
+        return app.runReleaseTest();
+    }
+
     const bool crashTest = argc == 3 && std::string(argv[1]) == "--crash-test";
     const bool verify = argc == 3 && std::string(argv[2]) == "--verify";
     const std::string backend = argc == 1 || crashTest ? "--d3d12" : argv[1];
     if (argc > 3 || (argc == 3 && !crashTest && !verify) || (backend != "--d3d12" && backend != "--vulkan"))
     {
-        LOG_ERROR("Usage: GameEngine [--d3d12 | --vulkan] [--verify]");
+        LOG_ERROR("Usage: GameEngine [--d3d12 | --vulkan] [--verify] or GameEngine --release-test");
         return 2;
     }
     Application app;

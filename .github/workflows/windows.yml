@@ -8,11 +8,11 @@ on:
         type: string
         required: true
       dry_run:
-        description: 'Только проверка сборки и упаковки без создания тега и релиза'
+        description: 'Только сборка, упаковка и тест без создания тега и релиза'
         type: boolean
         default: false
   push:
-    branches: [main, lab5-release]
+    branches: [main, lab5-release, release_test]
     tags: ['v*']
 
 permissions:
@@ -77,7 +77,7 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
-            # Create the tag only after packaging. A concurrent release cannot move it.
+            # Create the tag only after the package passes the test.
             gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" `
               -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --silent
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
