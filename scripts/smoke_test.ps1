@@ -42,6 +42,13 @@ $clearedVariables = @(
     "ENGINE_DISABLE_INDIRECT", "ENGINE_VERIFY_SINGLE_PASS"
 )
 
+# Строки, которыми движок сообщает, что сцена не загрузилась: ждать таймаут не нужно.
+$sceneFailureMarkers = @(
+    "setupTestScene: scene file not found",
+    "Failed to load scene",
+    "Failed to open file for reading"
+)
+
 # engine.log открыт процессом движка, поэтому читаем его с общим доступом.
 function Read-SharedText([string]$Path)
 {
@@ -77,6 +84,15 @@ function Show-EngineLog([string]$Path, [int]$MaxLines = 200)
     $lines = @($text -split "\r?\n" | Where-Object { $_ -ne "" })
     Write-Host "--- engine.log ($($lines.Count) строк) ---"
     $lines | Select-Object -Last $MaxLines | ForEach-Object { Write-Host "  $_" }
+}
+
+function Get-LineContaining([string]$Text, [string]$Needle)
+{
+    foreach ($line in ($Text -split "\r?\n"))
+    {
+        if ($line.Contains($Needle)) { return $line.Trim() }
+    }
+    return ""
 }
 
 $exitCode = 1
@@ -129,12 +145,6 @@ try
     }
     Write-Host "Пакет: buildId=$($metadata.buildId) sha=$($metadata.sha)"
 
-    $savedEnvironment = @{}
-    foreach ($name in $clearedVariables)
-    {
-        $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
-        [Environment]::SetEnvironmentVariable($name, $null, "Process")
-    }
     $logPath = Join-Path $packageDir "engine.log"
     $crashDir = Join-Path $packageDir "CrashReports"
 
@@ -143,17 +153,26 @@ try
     $startInfo.FileName = Join-Path $packageDir "GameEngine.exe"
     $startInfo.WorkingDirectory = $packageDir
     $startInfo.UseShellExecute = $false
-    try
+
+    # Переменные ENGINE_* убираем только из окружения дочернего процесса, не трогая окружение
+    # раннера: движок считает любую определённую переменную включённой опцией, даже пустую.
+    # В pwsh 7 (Core) это $startInfo.Environment, в Windows PowerShell 5.1 — EnvironmentVariables.
+    if ($PSVersionTable.PSEdition -eq "Core")
     {
-        $proc = [Diagnostics.Process]::Start($startInfo)
-    }
-    finally
-    {
-        foreach ($name in $clearedVariables)
+        foreach ($key in @($startInfo.Environment.Keys))
         {
-            [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], "Process")
+            if ($clearedVariables -contains $key) { [void]$startInfo.Environment.Remove($key) }
         }
     }
+    else
+    {
+        foreach ($key in @($startInfo.EnvironmentVariables.Keys))
+        {
+            if ($clearedVariables -contains $key) { $startInfo.EnvironmentVariables.Remove($key) }
+        }
+    }
+
+    $proc = [Diagnostics.Process]::Start($startInfo)
     if (-not $proc) { throw "Не удалось запустить GameEngine.exe" }
 
     # Хэндл нужен, чтобы после выхода процесса прочитать его код возврата.
@@ -187,6 +206,13 @@ try
             throw "Во время запуска появился CrashReports"
         }
         $log = Read-SharedText $logPath
+        foreach ($marker in $sceneFailureMarkers)
+        {
+            if ($log.Contains($marker))
+            {
+                throw ("Движок не загрузил сцену: " + (Get-LineContaining $log $marker))
+            }
+        }
         $sceneSeen = $log.Contains($sceneLoadedLine)
         $loopSeen = $log.Contains($mainLoopLine)
         if ($sceneSeen -and $loopSeen) { break }
