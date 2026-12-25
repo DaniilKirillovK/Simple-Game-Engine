@@ -82,6 +82,9 @@ jobs:
             exit 1
           }
           Write-Host "Crash report integration test: PASS and expected FAIL verified" -ForegroundColor Green
+          # pwsh inherits the LASTEXITCODE of the last (intentionally failing)
+          # check, so the step needs an explicit success exit code.
+          exit 0
 
       - name: Publish both archives
         if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
