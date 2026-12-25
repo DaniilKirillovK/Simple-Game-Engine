@@ -68,6 +68,10 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke_test.ps1 -ZipPath "$env:BUILD_DIR/packages/GameEngine-win64.zip"
 
+      - name: Test evacuation from the release ZIP
+        shell: pwsh
+        run: ./scripts/test_release.ps1 -ZipPath "$env:BUILD_DIR/packages/GameEngine-win64.zip"
+
       - name: Crash report integration test
         shell: pwsh
         run: |
