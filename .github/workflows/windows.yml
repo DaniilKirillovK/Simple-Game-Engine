@@ -68,6 +68,21 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke_test.ps1 -ZipPath "$env:BUILD_DIR/packages/GameEngine-win64.zip"
 
+      - name: Crash report integration test
+        shell: pwsh
+        run: |
+          # Positive run: the packaged engine must crash with the expected code,
+          # save a fresh report (dump + log + metadata) and a matching buildId.
+          ./scripts/crash_report_test.ps1 -ZipPath "$env:BUILD_DIR/packages/GameEngine-win64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Negative run: with dump saving disabled the test must FAIL with code 1.
+          ./scripts/crash_report_test.ps1 -ZipPath "$env:BUILD_DIR/packages/GameEngine-win64.zip" -DisableDump
+          if ($LASTEXITCODE -ne 1) {
+            Write-Host "Ожидался провал проверки с кодом 1, получен $LASTEXITCODE" -ForegroundColor Red
+            exit 1
+          }
+          Write-Host "Crash report integration test: PASS and expected FAIL verified" -ForegroundColor Green
+
       - name: Publish both archives
         if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
         shell: pwsh

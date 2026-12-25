@@ -123,8 +123,8 @@ try
     $packageDir = Join-Path $tempDir "package"
     New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
 
-    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }
-    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $packageDir)
+    # Expand-Archive works in Windows PowerShell 5.1 and pwsh 7 alike.
+    Expand-Archive -LiteralPath $zip -DestinationPath $packageDir -Force
     Write-Host "Пакет распакован во временную папку вне репозитория: $packageDir"
 
     $missing = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $packageDir $_) -PathType Leaf) })

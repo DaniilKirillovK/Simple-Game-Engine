@@ -44,7 +44,11 @@ namespace
 
         char path[MAX_PATH];
         sprintf_s(path, "%s\\crash.dmp", directory);
-        DWORD dumpError = writeDump(path, exception);
+        // Demo hook for the integration test: ENGINE_NO_DUMP disables dump saving
+        // so the test can show a failing run (report and log are still written).
+        char dumpDisabled[8] = "";
+        GetEnvironmentVariableA("ENGINE_NO_DUMP", dumpDisabled, sizeof(dumpDisabled));
+        DWORD dumpError = dumpDisabled[0] ? ERROR_ACCESS_DENIED : writeDump(path, exception);
         sprintf_s(path, "%s\\engine.log", directory);
         DWORD logError = CopyFileA("engine.log", path, TRUE) ? ERROR_SUCCESS : GetLastError();
 

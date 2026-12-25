@@ -13,29 +13,27 @@
 Для архива из GitHub Releases укажите путь к скачанному файлу.
 
 ```powershell
-pwsh -NoProfile -File .\scripts\test_release.ps1 -ZipPath "$env:USERPROFILE\Downloads\GameEngine-win64.zip"
+.\scripts\test_release.ps1 -ZipPath "$env:USERPROFILE\Downloads\GameEngine-win64.zip"
 $LASTEXITCODE
 ```
 
-Для локальной сборки откройте Developer PowerShell for VS 2022 (x64) в корне проекта.
-Задайте отдельный идентификатор сборки, чтобы движок загружал скрипты из пакета.
-Выполняйте команды по очереди, переходя к следующей только после успешного завершения предыдущей.
+Для локальной сборки откройте PowerShell в корне проекта (обычный Windows PowerShell
+подойдёт). `build_release.ps1` сам находит Visual Studio 2022, поднимает его окружение и
+собирает движок; buildId задаётся автоматически, SHA берётся из git. Выполняйте команды
+по очереди, переходя к следующей только после успешного завершения предыдущей.
 
 ```powershell
-$sha = git rev-parse HEAD
-$buildId = "demo-" + (Get-Date -Format yyyyMMdd-HHmmss)
-cmake --preset x64-relwithdebinfo "-DENGINE_BUILD_ID=$buildId" "-DENGINE_COMMIT_SHA=$sha"
-cmake --build out/build/x64-relwithdebinfo --target GameEngine --parallel 4
-pwsh -NoProfile -File .\scripts\package_release.ps1
+.\scripts\build_release.ps1            # buildId = local-<дата-время>, можно -BuildId demo-1
+.\scripts\package_release.ps1
 ```
 
 По умолчанию тест берёт `out/build/x64-relwithdebinfo/packages/GameEngine-win64.zip`.
 Для двух прогонов на демо выполните следующие команды.
 
 ```powershell
-pwsh -NoProfile -File .\scripts\test_release.ps1
+.\scripts\test_release.ps1
 $LASTEXITCODE
-pwsh -NoProfile -File .\scripts\test_release.ps1 -RemoveAgentScript
+.\scripts\test_release.ps1 -RemoveAgentScript
 $LASTEXITCODE
 ```
 
@@ -103,6 +101,8 @@ $LASTEXITCODE
 
 Сразу после упаковки workflow запускает `scripts/smoke_test.ps1` на `GameEngine-win64.zip` — до публикации релиза. Шаг называется **Smoke test release package**. Если пакет не запускается, сцена не загрузилась, процесс завершился аварийно или появился краш-репорт, шаг падает и релиз не публикуется.
 
+Скрипты тестов работают и в Windows PowerShell 5.1, и в pwsh 7 (файлы в UTF-8 с BOM, упаковка/распаковка без зависящих от редакции конструкций).
+
 Тест распаковывает ZIP во временную папку вне репозитория и проверяет:
 
 1. в пакете есть обязательные файлы: `GameEngine.exe`, `build.txt`, модули, `python/python312.zip`, сцена `assets\scenes\ai_evacuation.json`, скрипт сцены и шейдеры;
@@ -119,3 +119,25 @@ $LASTEXITCODE
 ```
 
 Для разбора распакованную папку можно сохранить: `.\scripts\smoke_test.ps1 -KeepTemp`. При ошибке папка остаётся на месте, а скрипт печатает её путь и последние строки `engine.log`. Как и для ручного запуска, нужны Windows 10/11 x64, Direct3D 12 и Microsoft Visual C++ Redistributable x64.
+
+## Интеграционный тест сбора краш-репорта
+
+После smoke-теста workflow запускает `scripts/crash_report_test.ps1` на том же ZIP. Тест
+распаковывает пакет во временную папку, запускает `GameEngine.exe --crash-test divide` и
+проверяет: процесс завершился с кодом `0xC0000094`, появился свежий отчёт
+`CrashReports\<reportId>`, `crash.dmp` — minidump с сигнатурой `MDMP`, `report.txt` содержит
+reportId/buildId/sha/код исключения/поток, `buildId` совпадает с `build.txt` пакета, а копия
+`engine.log` в отчёте хранит загрузку сцены и строку `Crash test: Integer divide by zero`.
+Затем тест повторяется с `-DisableDump`: движок получает `ENGINE_NO_DUMP=1` и не пишет дамп —
+проверка обязана завершиться с кодом 1, иначе шаг падает.
+
+Локально после упаковки:
+
+```powershell
+.\scripts\crash_report_test.ps1                 # ожидаемый код 0
+.\scripts\crash_report_test.ps1 -CrashKind access
+.\scripts\crash_report_test.ps1 -DisableDump    # ожидаемый код 1
+```
+
+Полезные ключи: `-ZipPath <zip>` — проверить скачанный архив, `-KeepTemp` — сохранить
+распакованную папку с отчётом.

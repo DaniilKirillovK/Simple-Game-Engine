@@ -1,11 +1,10 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 param(
     [string]$ZipPath = "$PSScriptRoot/../out/build/x64-relwithdebinfo/packages/GameEngine-win64.zip",
     [switch]$RemoveAgentScript
 )
 
 $ErrorActionPreference = "Stop"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = (Resolve-Path -LiteralPath $ZipPath).ProviderPath
 $tempRoot = [IO.Path]::GetTempPath()
 $testDir = Join-Path $tempRoot ("GameEngine-test-" + [guid]::NewGuid().ToString("N"))
@@ -13,7 +12,7 @@ $work = New-Item -ItemType Directory -Path $testDir
 try {
     Write-Host "Archive: $archive"
     Write-Host "Unpacking to: $testDir"
-    [IO.Compression.ZipFile]::ExtractToDirectory($archive, $testDir)
+    Expand-Archive -LiteralPath $archive -DestinationPath $testDir -Force
     if ($RemoveAgentScript) {
         Write-Host "Demo: removing scripts/evacuation_agent.py from the temporary copy"
         Remove-Item -LiteralPath (Join-Path $testDir "scripts/evacuation_agent.py")
